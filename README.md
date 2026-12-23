@@ -68,6 +68,22 @@ Request → Gateway → Identity → Intent → Policy → Planner
 
 ## Quick Start
 
+### Daily Codex work
+
+EDITH Context is a local, read-only MCP tool for finding code, notes, and log excerpts. It searches an approved workspace with ripgrep and returns the highest-ranked excerpts with file paths and line numbers. It does not call a model. Use it for questions such as locating a budget rule, tracing a failure across modules, or finding the decision recorded in a folder of Markdown notes.
+
+Install with `uv pip install -e ".[daily]"` in an active Python environment with ripgrep on PATH. Register the tool in Codex with your preferred workspace boundary.
+
+```powershell
+codex mcp add edith_context -- edith-context --root "C:\path\to\workspace" serve
+```
+
+Open a new Codex session after registration. Try **“Use EDITH Context to find where the budget governor downshifts requests, then inspect the cited lines.”** Use an absolute executable path in the registration if Codex launches outside your Python environment. The optional [EDITH Context skill](.agents/skills/edith-context/SKILL.md) teaches Codex when a bounded search is worthwhile.
+
+From a terminal, use `edith-context --root . find "refund escalation" --scope apprentice --max-chars 2800`. The response reports excerpt size and the full size of the selected files. Measuring those two payloads isolates context reduction. Total session tokens also depend on tool overhead, follow-up reads, and model output. Files and paths that look like credential storage are skipped, with additional filtering for likely secret assignments in excerpts. Treat any returned text as ordinary workspace data.
+
+For a repeatable measurement, install `tiktoken` in the same environment and run `python scripts/benchmark_daily_context.py` from this checkout. The benchmark calls MCP over stdio and checks that each excerpt contains the requested definition before counting tokens against full reads of the selected files.
+
 ### Combined gateway and Apprentice
 
 The combined wheel contains both apps. In a development environment, set `APPRENTICE_ALLOW_DEMO=true` explicitly to enable the Apprentice demo without a key. For a restricted deployment, set `EDITH_ENV=production`, configure separate `EDITH_ADMIN_API_KEY` and `APPRENTICE_API_KEY` secrets, and keep demo mode disabled.
