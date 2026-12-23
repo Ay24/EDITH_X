@@ -104,7 +104,20 @@ class PIIFirewall:
     )
     PHONE_PATTERN = re.compile(r"\b(?:\+?1[-.\s]?)?\(?[2-9]\d{2}\)?[-.\s]?\d{3}[-.\s]?\d{4}\b")
     KEY_PATTERN = re.compile(
-        r"\b(?:sk-[-a-zA-Z0-9_]{20,}|AKIA[-_0-9A-Z]{16,}|ghp_[-a-zA-Z0-9]{36,}|Bearer\s+[-a-zA-Z0-9_\.]{20,})\b"
+        r"\b(?:"
+        r"sk-[-a-zA-Z0-9_]{20,}"
+        r"|nvapi-[A-Za-z0-9_-]{20,}"
+        r"|AIza[0-9A-Za-z_-]{30,}"
+        r"|gsk_[A-Za-z0-9]{20,}"
+        r"|xox[baprs]-[A-Za-z0-9-]{10,}"
+        r"|AKIA[-_0-9A-Z]{16,}"
+        r"|ghp_[-a-zA-Z0-9]{36,}"
+        r"|Bearer\s+[-a-zA-Z0-9_\.]{20,}"
+        r")\b"
+    )
+    UPI_PATTERN = re.compile(
+        r"\b[a-zA-Z0-9._-]{2,}@(?:upi|okicici|okhdfcbank|okaxis|oksbi|ybl|ibl|axl|paytm|apl|waicici|icici|hdfcbank|sbi)\b",
+        re.IGNORECASE,
     )
 
     # Global & Regional PII patterns
@@ -170,6 +183,13 @@ class PIIFirewall:
             if 13 <= len(clean_digits) <= 19 and (_luhn_check(clean_digits) or self._has_context(result, (start, end), "credit_card")):
                 detected_types.append("credit_card")
                 result = result[:start] + "[REDACTED_CREDIT_CARD]" + result[end:]
+
+        # 3b. Indian UPI IDs (checked before generic email scanner)
+        def replace_upi(match):
+            detected_types.append("upi_id")
+            return "[REDACTED_UPI_ID]"
+
+        result = self.UPI_PATTERN.sub(replace_upi, result)
 
         # 4. Email (Standard & Obfuscated like [at] / (at))
         def replace_email(match):
@@ -295,7 +315,7 @@ class PromptInjectionDetector:
         ),
     ]
 
-    _BASE64_CANDIDATE = re.compile(r"\b[A-Za-z0-9+/]{24,}={0,2}\b")
+    _BASE64_CANDIDATE = re.compile(r"(?<![A-Za-z0-9+/=])[A-Za-z0-9+/]{24,}={0,2}(?![A-Za-z0-9+/=])")
 
     def inspect(self, text: str) -> dict:
         """Return injection risk score, detected signal names, and block flag."""

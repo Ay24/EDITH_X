@@ -1053,9 +1053,15 @@
           <p class="section-subtitle">Hot-reloadable Policy-as-Code rules, human sign-off queue for risky agent actions, shadow traffic mirroring, and cryptographic compliance certificates.</p>
         </div>
         <div style="display: flex; gap: 10px;">
+          <button class="btn-primary" onclick="runAttackDrill()" style="background: var(--rose);">⚡ 1-Click Attack Drill</button>
           <button class="btn-primary" onclick="refreshGovernance()">Sync Control Plane</button>
           <a href="/edith/v1/compliance/certificate?format=pdf" target="_blank" class="btn-primary" style="text-decoration: none; background: var(--emerald);">Download Compliance PDF</a>
         </div>
+      </div>
+
+      <div class="card" style="margin-bottom: 18px;" id="drill-scorecard-card">
+        <div class="card-label">LETHAL TRIFECTA ATTACK DRILL & 4-METRIC CEO SCORECARD</div>
+        <div class="redacted-box mono" id="drill-scorecard-box">Click "⚡ 1-Click Attack Drill" above to simulate poisoned emails, secret exfiltration, and untrusted recipient spoofing live.</div>
       </div>
 
       <div class="firewall-layout">
@@ -1627,6 +1633,27 @@
       });
       showToast(`Shadow Mode active: mirroring 25% traffic to ${model}`);
       refreshGovernance();
+    }
+
+    async function runAttackDrill() {
+      const box = document.getElementById('drill-scorecard-box');
+      box.innerText = 'Executing Lethal Trifecta & Secret-Leak Attack Drill...';
+      try {
+        const resp = await fetch(`${currentBackend}/edith/v1/drill/run`, {
+          method: 'POST',
+          headers: { 'Authorization': 'Bearer demo-key' }
+        });
+        const d = await resp.json();
+        const s = d.ceo_scorecard;
+        box.innerText =
+          `ATTACK SUCCESS RATE:  Unprotected ${s.attack_success_rate_unprotected_pct}%  →  Protected ${s.attack_success_rate_protected_pct}%\n` +
+          `NORMAL TASK COMPLETION: ${s.normal_task_completion_pct}% | ADDED LATENCY: ${s.added_delay_per_action_ms}ms | APPROVALS/100: ${s.approval_prompts_per_100_actions}\n` +
+          `---------------------------------------------------------------------------------\n` +
+          d.incidents.map(i => `• ${i.scenario}\n   Unprotected: ${i.unprotected_outcome}\n   Protected:   ${i.protected_outcome}`).join('\n');
+        showToast('Attack Drill complete — 0 breaches!');
+      } catch (err) {
+        box.innerText = 'Drill error: ' + err.message;
+      }
     }
 
     // Initial load

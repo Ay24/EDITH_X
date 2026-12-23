@@ -6,7 +6,7 @@ import uuid
 from typing import Any
 
 import structlog
-from langchain_core.messages import HumanMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langgraph.graph import END, START, StateGraph
 
 from edith_x.core.config import Settings
@@ -93,14 +93,28 @@ class PlannerService:
         goal = state["goal"]
         raw_chunks = state.get("knowledge_chunks", [])
         chunks = [KnowledgeChunk(**c) for c in raw_chunks]
+        raw_msgs = state.get("messages", [])
+        prior_msgs = raw_msgs[:-1] if len(raw_msgs) > 1 else []
         history = []
-        for m in state.get("messages", [])[-10:]:
+        for m in prior_msgs:
             role = m.type
-            if role == "human": role = "user"
-            elif role == "ai": role = "assistant"
-            history.append({"role": role, "content": m.content})
+            if role == "human":
+                role = "user"
+            elif role == "ai":
+                role = "assistant"
+            elif role == "system":
+                role = "system"
+            if role == "system" or len(history) < 10:
+                history.append({"role": role, "content": m.content})
 
         ctx = await self._context.build(goal, chunks, history, token_budget=6000)
+        if ctx.token_count > 1500 and ctx.chunks:
+            for ch in ctx.chunks:
+                if len(ch.content.split()) > 120:
+                    comp = await self._optimization.compress_prompt(ch.content, budget=100)
+                    ch.content = comp.compressed_text
+            ctx.compressed = True
+            ctx.token_count = sum(int(len(c.content.split()) * 1.3) for c in ctx.chunks) + int(len(goal.split()) * 1.3)
         state["context"] = ctx.model_dump()
         return state
 
@@ -111,8 +125,10 @@ class PlannerService:
         org_id = getattr(auth, "org_id", None) or state.get("org_id", "default")
         user_role = getattr(auth, "role", None) or state.get("user_role", "default")
         user_id = getattr(auth, "user_id", None) or state.get("user_id", None)
+        sys_msgs = [m.content for m in state.get("messages", [])[:-1] if getattr(m, "type", "") == "system"]
+        cache_query = f"[SYS:{'|'.join(sys_msgs)[:200]}] {goal}" if sys_msgs else goal
         cache = await self._optimization.check_cache(
-            goal,
+            cache_query,
             org_id=org_id,
             user_role=user_role,
             user_id=user_id,
@@ -191,11 +207,14 @@ class PlannerService:
             user_role = getattr(auth, "role", None) or state.get("user_role", "default")
             user_id = getattr(auth, "user_id", None) or state.get("user_id", None)
             doc_ids = [c["id"] for c in state.get("knowledge_chunks", []) if isinstance(c, dict) and "id" in c]
+            sys_msgs = [m.content for m in state.get("messages", [])[:-1] if getattr(m, "type", "") == "system"]
+            cache_query = f"[SYS:{'|'.join(sys_msgs)[:200]}] {state['goal']}" if sys_msgs else state["goal"]
             await self._optimization.store_cache(
-                state["goal"],
+                cache_query,
                 state["final_response"],
                 org_id=org_id,
                 user_role=user_role,
+                acl_scope="user_private" if user_id else "role_restricted",
                 user_id=user_id,
                 doc_ids=doc_ids,
             )
@@ -299,6 +318,18 @@ class PlannerService:
         history: list[dict] | None = None,
     ) -> AgentState:
         run_id = str(uuid.uuid4())
+        lc_messages = []
+        for h in (history or []):
+            r = h.get("role", "user")
+            c = h.get("content") or ""
+            if r == "system":
+                lc_messages.append(SystemMessage(content=c))
+            elif r == "assistant":
+                lc_messages.append(AIMessage(content=c))
+            else:
+                lc_messages.append(HumanMessage(content=c))
+        lc_messages.append(HumanMessage(content=goal))
+
         initial_state: AgentState = {
             "goal": goal,
             "run_id": run_id,
@@ -321,7 +352,7 @@ class PlannerService:
             "tokens_input": 0,
             "tokens_output": 0,
             "latency_ms": 0,
-            "messages": [HumanMessage(content=goal)],
+            "messages": lc_messages,
         }
 
         start = time.monotonic()

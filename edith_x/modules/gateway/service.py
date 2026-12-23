@@ -51,8 +51,10 @@ class GatewayService:
             if validated:
                 return validated
 
-        # 2. Check explicit demo key only
-        if api_key == "demo-key" or api_key == "demo-key-001":
+        # 2. Check explicit demo key only in non-production environments when allowed
+        is_prod = getattr(self._settings, "edith_env", "development") == "production"
+        allow_demo = getattr(self._settings, "allow_demo_key", True)
+        if not is_prod and allow_demo and api_key in ("demo-key", "demo-key-001"):
             return _DEMO_AUTH
 
         # 3. Check static configured API key if defined

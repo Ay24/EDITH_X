@@ -21,6 +21,8 @@ class Settings(BaseSettings):
     edith_host: str = "0.0.0.0"
     edith_port: int = 8000
     edith_log_level: str = "INFO"
+    allow_demo_key: bool = True
+    llm_request_timeout_seconds: float = 30.0
 
     # LLM Providers
     openai_api_key: str = ""

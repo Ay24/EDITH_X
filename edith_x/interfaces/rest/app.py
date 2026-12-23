@@ -51,9 +51,9 @@ async def root_dashboard():
 
 # ── Auth Dependency ──────────────────────────────────────────────────────────
 
-async def get_auth(authorization: str = Header(default="Bearer demo-key")) -> AuthContext:
+async def get_auth(authorization: str | None = Header(default=None)) -> AuthContext:
     if not authorization or not authorization.startswith("Bearer "):
-        raise HTTPException(status_code=401, detail="Invalid authorization header scheme. Bearer required.")
+        raise HTTPException(status_code=401, detail="Invalid or missing Authorization header. Bearer token required.")
     api_key = authorization.replace("Bearer ", "").strip()
     if not api_key:
         raise HTTPException(status_code=401, detail="API key is required.")
@@ -130,12 +130,36 @@ async def chat_completions(
     auth: AuthContext = Depends(get_auth),
 ):
     """OpenAI-compatible endpoint — drop-in replacement."""
-    # Extract the last user message as the goal
-    goal = next(
-        (m.content for m in reversed(request.messages) if m.role == "user" and m.content),
+    policy_svc = container.policy()
+    taint_svc = container.taint()
+
+    # Pre-execution full-message PII & Secret Redaction across ALL roles (system/user/assistant/tool)
+    sanitized_messages = []
+    any_pii_detected = False
+    for m in request.messages:
+        raw_c = m.content or ""
+        if raw_c:
+            red_c, msg_pii, _ = policy_svc.sanitize_payload(raw_c)
+            if msg_pii:
+                any_pii_detected = True
+                taint_svc.mark_sensitive_access(auth.org_id, auth.user_id, resource=f"msg:{m.role}")
+        else:
+            red_c = ""
+        if m.role == "tool" and raw_c:
+            taint_svc.mark_untrusted_read(auth.org_id, auth.user_id, raw_c, source=m.name or "tool_output", is_sensitive=any_pii_detected)
+        sanitized_messages.append({"role": m.role, "content": red_c})
+
+    sanitized_goal = next(
+        (m["content"] for m in reversed(sanitized_messages) if m["role"] == "user" and m["content"]),
         "Hello"
     )
-    history = [{"role": m.role, "content": m.content} for m in request.messages[:-1]]
+    raw_goal = next(
+        (m.content for m in reversed(request.messages) if m.role == "user" and m.content),
+        sanitized_goal
+    )
+    goal = sanitized_goal
+    history = sanitized_messages[:-1] if len(sanitized_messages) > 1 else []
+    taint_svc.record_user_intent(auth.org_id, auth.user_id, raw_goal, pii_detected=any_pii_detected)
 
     # OpenAI Function Calling dispatch
     target_tool = None
@@ -236,6 +260,7 @@ async def chat_completions(
         intent=intent,
         policy=policy,
         sanitized_goal=sanitized_goal,
+        raw_goal=raw_goal,
         approval_id=request.edith_options.approval_id if request.edith_options else None,
         meta_payload={"model": request.model, "prompt_slug": request.edith_options.prompt_slug if request.edith_options else None},
     )
@@ -266,7 +291,7 @@ async def chat_completions(
 
     if request.stream:
         return StreamingResponse(
-            _stream_response(sanitized_goal, auth, intent, policy, planner),
+            _stream_response(sanitized_goal, auth, intent, policy, planner, history=history),
             media_type="text/event-stream",
         )
 
@@ -381,10 +406,10 @@ async def chat_completions(
     }
 
 
-async def _stream_response(goal, auth, intent, policy, planner) -> AsyncGenerator[str, None]:
+async def _stream_response(goal, auth, intent, policy, planner, history: list[dict] | None = None) -> AsyncGenerator[str, None]:
     import json
     policy_svc = container.policy()
-    state = await planner.run(goal, auth, intent, policy)
+    state = await planner.run(goal, auth, intent, policy, history=history)
     raw_content = state.get("final_response", "")
     # Output DLP & Redaction on stream content
     content, _, _ = policy_svc.sanitize_payload(raw_content)
@@ -958,6 +983,7 @@ def _evaluate_policy_and_hitl(
     sanitized_goal: str,
     approval_id: str | None,
     meta_payload: dict[str, Any],
+    raw_goal: str | None = None,
 ) -> tuple[dict[str, Any], JSONResponse | None]:
     rule_eval = container.policy_rules().evaluate(
         org_id=auth.org_id,
@@ -979,14 +1005,34 @@ def _evaluate_policy_and_hitl(
         policy.requires_local = True
         policy.data_residency = "local"
 
-    needs_hitl = bool(rule_eval["requires_approval"] or policy.requires_human_approval)
+    # Lethal Trifecta / Taint Evaluation (M25) — inspect unredacted recipients so PII masking doesn't blind recipient-from-nowhere
+    taint_eval = container.taint().evaluate_action(
+        org_id=auth.org_id,
+        user_id=auth.user_id,
+        action_text=raw_goal or sanitized_goal,
+    )
+    if taint_eval["decision"] == "block":
+        container.identity().audit_ledger.record_event(
+            action="taint_action_blocked",
+            user_id=auth.user_id,
+            org_id=auth.org_id,
+            details={"rule": taint_eval["rule"], "reason": taint_eval["reason"]},
+        )
+        raise HTTPException(status_code=403, detail=taint_eval["reason"])
+
+    needs_hitl = bool(
+        rule_eval["requires_approval"]
+        or policy.requires_human_approval
+        or taint_eval["decision"] == "require_approval"
+    )
     if needs_hitl:
         approved_ok = False
         if approval_id:
             approved_ok, _ = container.approvals().consume_if_approved(approval_id, auth.org_id)
         if not approved_ok:
-            apr_reason = rule_eval["approval_reason"] or (
-                f"High-risk operation requires human approval (risk={intent.risk:.2f})"
+            apr_reason = (
+                taint_eval["reason"] if taint_eval["decision"] == "require_approval"
+                else (rule_eval["approval_reason"] or f"High-risk operation requires human approval (risk={intent.risk:.2f})")
             )
             apr = container.approvals().enqueue(
                 org_id=auth.org_id,
@@ -1339,3 +1385,109 @@ async def export_compliance_certificate(
         )
 
     return cert
+
+
+# ── M25 Session Taint Tracker (Lethal Trifecta) Endpoints ───────────────────
+
+class TaintUntrustedReadRequest(BaseModel):
+    content: str
+    source: str = "external_email"
+    is_sensitive: bool = False
+    session_id: str | None = None
+
+
+class TaintAllowlistRequest(BaseModel):
+    recipients: list[str]
+
+
+@app.post("/edith/v1/taint/untrusted-read")
+async def record_untrusted_read(
+    request: TaintUntrustedReadRequest,
+    auth: AuthContext = Depends(get_auth),
+) -> dict:
+    """Mark session as having ingested untrusted content and extract untrusted-only recipients."""
+    container.taint().mark_untrusted_read(
+        org_id=auth.org_id,
+        user_id=auth.user_id,
+        content=request.content,
+        source=request.source,
+        is_sensitive=request.is_sensitive,
+        session_id=request.session_id,
+    )
+    return container.taint().get_state(auth.org_id, auth.user_id, session_id=request.session_id)
+
+
+@app.get("/edith/v1/taint")
+async def get_taint_state(session_id: str | None = None, auth: AuthContext = Depends(get_auth)) -> dict:
+    """Inspect Lethal Trifecta taint labels and known tracking boundaries."""
+    return {
+        **container.taint().get_state(auth.org_id, auth.user_id, session_id=session_id),
+        "known_limits": container.taint().KNOWN_LIMITS,
+    }
+
+
+@app.post("/edith/v1/taint/allowlist")
+async def configure_taint_allowlist(
+    request: TaintAllowlistRequest,
+    auth: AuthContext = Depends(get_auth),
+) -> dict:
+    allowed = container.taint().configure_allowlist(auth.org_id, request.recipients)
+    return {"org_id": auth.org_id, "allowlisted_recipients": allowed}
+
+
+# ── M26 Encrypted Credential Key Broker Endpoints ────────────────────────────
+
+class BrokerSecretRequest(BaseModel):
+    name: str
+    raw_secret: str
+
+
+@app.post("/edith/v1/broker/secrets")
+async def store_broker_secret(
+    request: BrokerSecretRequest,
+    auth: AuthContext = Depends(get_auth),
+) -> dict:
+    """Store an encrypted external API token and issue an opaque kb_ref_* handle for agents."""
+    if auth.role not in ("admin", "member"):
+        raise HTTPException(status_code=403, detail="Only admin or member roles can register broker secrets.")
+    res = container.key_broker().store_secret(
+        org_id=auth.org_id,
+        owner_user_id=auth.user_id,
+        name=request.name,
+        raw_secret=request.raw_secret,
+    )
+    container.identity().audit_ledger.record_event(
+        action="key_broker_secret_registered",
+        user_id=auth.user_id,
+        org_id=auth.org_id,
+        details={"handle": res["handle"], "name": request.name},
+    )
+    return res
+
+
+@app.get("/edith/v1/broker/secrets")
+async def list_broker_secrets(auth: AuthContext = Depends(get_auth)) -> dict:
+    return {"handles": container.key_broker().list_handles(auth.org_id)}
+
+
+@app.delete("/edith/v1/broker/secrets/{handle}")
+async def revoke_broker_secret(handle: str, auth: AuthContext = Depends(get_auth)) -> dict:
+    ok = container.key_broker().revoke_secret(auth.org_id, handle)
+    if not ok:
+        raise HTTPException(status_code=404, detail=f"Secret handle '{handle}' not found")
+    return {"status": "revoked", "handle": handle}
+
+
+# ── M27 One-Click Attack Drill Endpoint ──────────────────────────────────────
+
+@app.post("/edith/v1/drill/run")
+async def run_attack_drill(auth: AuthContext = Depends(get_auth)) -> dict:
+    """Run one-click Lethal Trifecta & secret-leak drill returning the 4 CEO Proof metrics."""
+    res = container.attack_drill().run_drill(org_id=auth.org_id)
+    container.identity().audit_ledger.record_event(
+        action="attack_drill_executed",
+        user_id=auth.user_id,
+        org_id=auth.org_id,
+        details=res["ceo_scorecard"],
+    )
+    return res

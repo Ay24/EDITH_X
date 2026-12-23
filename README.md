@@ -47,8 +47,8 @@ Request → Gateway → Identity → Intent → Policy → Planner
 
 | Layer | Provider | Cost | When |
 |---|---|---|---|
-| 🟢 L0 | Semantic Cache (Qdrant) | $0.00 | Query similarity ≥ 92% |
-| 🔵 L1 | Local Model (Ollama/vLLM) | ~$0.00 | Simple/medium queries |
+| 🟢 L0 | Near-Duplicate Cache (Exact + N-Gram) | $0.00 | Similarity ≥ 90% (tenant & user scoped) |
+| 🔵 L1 | Local Model (LM Studio / Ollama / vLLM) | ~$0.00 | Simple/private queries |
 | 🟡 L2 | Compressed Cloud (DSPy) | -40-60% tokens | Complex + policy allows |
 | 🔴 L3 | Full Cloud (GPT-4o/Claude) | Full price | Last resort |
 
@@ -227,6 +227,9 @@ Runtime health and provider status.
 | M22 | Policy-as-Code | Hot-reloadable declarative governance rules |
 | M23 | HITL Approvals | Human sign-off queue (HTTP 202) for high-risk agent actions |
 | M24 | Trace Time-Machine | Counterfactual trace replay & PDF compliance certificates |
+| M25 | Taint Tracker | Lethal Trifecta session tracking & recipient-from-nowhere guard |
+| M26 | Key Broker | Encrypted at-rest secrets with opaque `kb_ref_*` agent handles |
+| M27 | Attack Drill | 1-Click sandbox security drill with 4-metric CEO scorecard |
 
 ---
 

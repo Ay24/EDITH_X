@@ -60,14 +60,21 @@ class RouterService:
         cheap_prob = self._pareto.predict_cheap_capability(context.query)
 
         if pareto_tier == "L1_local":
-            model = "nvidia_nim/meta/llama-3.1-8b-instruct"
-            log.info("routed_to_fast_tier", model=model, p_cheap=cheap_prob)
+            if self._settings.has_local_models:
+                model = self._settings.local_model_list[0]
+                provider = "local_llm"
+                cost_est = 0.0
+            else:
+                model = "nvidia_nim/meta/llama-3.1-8b-instruct"
+                provider = "nvidia_nim"
+                cost_est = _MODEL_COSTS.get(model, 0.0001)
+            log.info("routed_to_fast_tier", provider=provider, model=model, p_cheap=cheap_prob)
             return ModelSelection(
-                provider="nvidia_nim",
+                provider=provider,
                 model=model,
                 reasoning=f"Calibrated Pareto router: P(cheap)={cheap_prob:.2f} >= 0.50",
-                estimated_cost_usd=_MODEL_COSTS.get(model, 0.0001),
-                estimated_latency_ms=_MODEL_LATENCY.get(model, 400),
+                estimated_cost_usd=cost_est,
+                estimated_latency_ms=_MODEL_LATENCY.get(model, 250),
                 layer="L1_local",
             )
         elif pareto_tier == "L2_compressed":

@@ -68,16 +68,14 @@ class ExecutionService:
 
     def _build_messages(self, context: Context) -> list[dict]:
         messages = []
-        # System prompt
-        messages.append({
-            "role": "system",
-            "content": (
-                "You are EDITH-X, an enterprise AI runtime. "
-                "Be precise, factual, and cite sources when available. "
-                "If knowledge context is provided, use it to ground your response."
-            ),
-        })
-        # Knowledge context
+        caller_systems = [m.get("content", "") for m in context.history if m.get("role") == "system" and m.get("content")]
+        base_system = (
+            "You are EDITH-X, an enterprise AI runtime. "
+            "Be precise, factual, and cite sources when available. "
+            "If knowledge context is provided, use it to ground your response."
+        )
+        system_content = "\n\n".join(caller_systems + [base_system]) if caller_systems else base_system
+        messages.append({"role": "system", "content": system_content})
         if context.chunks:
             context_text = "\n\n".join(
                 f"[Source: {c.source}]\n{c.content}" for c in context.chunks
@@ -86,10 +84,8 @@ class ExecutionService:
                 "role": "user",
                 "content": f"<knowledge_context>\n{context_text}\n</knowledge_context>",
             })
-        # History
-        for msg in context.history[-10:]:
+        for msg in [m for m in context.history if m.get("role") != "system"][-10:]:
             messages.append({"role": msg.get("role", "user"), "content": msg.get("content", "")})
-        # Current query
         messages.append({"role": "user", "content": context.query})
         return messages
 
@@ -106,6 +102,7 @@ class ExecutionService:
             clean_name = model_name.replace("openai/", "")
             kwargs["model"] = f"openai/{clean_name}"
             kwargs["api_base"] = self._settings.local_llm_host
+            kwargs["api_key"] = "lm-studio"
         elif provider in ("nvidia", "nvidia_nim"):
             actual_model = model_name.replace("nvidia_nim/", "").replace("nvidia/", "")
             kwargs["model"] = f"openai/{actual_model}"

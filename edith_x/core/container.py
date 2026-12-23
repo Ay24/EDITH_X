@@ -7,9 +7,12 @@ from edith_x.core.config import Settings, get_settings
 from edith_x.modules.context.service import ContextBuilderService
 from edith_x.modules.execution.service import ExecutionService
 from edith_x.modules.gateway.approvals import ApprovalQueue
+from edith_x.modules.gateway.broker import KeyBroker
 from edith_x.modules.gateway.budget import BudgetGovernor
-from edith_x.modules.observability.traces import TraceRecorder
 from edith_x.modules.policy.rules import PolicyRuleEngine
+from edith_x.modules.policy.taint import TaintTracker
+from edith_x.modules.verification.drill import AttackDrillRunner
+from edith_x.modules.observability.traces import TraceRecorder
 from edith_x.modules.router.shadow import ShadowEngine
 from edith_x.modules.gateway.service import GatewayService
 from edith_x.modules.identity.service import IdentityService
@@ -49,7 +52,10 @@ class Container(containers.DeclarativeContainer):
 
     budget: providers.Singleton[BudgetGovernor] = providers.Singleton(BudgetGovernor)
     approvals: providers.Singleton[ApprovalQueue] = providers.Singleton(ApprovalQueue)
+    key_broker: providers.Singleton[KeyBroker] = providers.Singleton(KeyBroker)
     policy_rules: providers.Singleton[PolicyRuleEngine] = providers.Singleton(PolicyRuleEngine)
+    taint: providers.Singleton[TaintTracker] = providers.Singleton(TaintTracker)
+    attack_drill: providers.Singleton[AttackDrillRunner] = providers.Singleton(AttackDrillRunner)
     prompt_registry: providers.Singleton[PromptRegistry] = providers.Singleton(PromptRegistry)
     shadow: providers.Singleton[ShadowEngine] = providers.Singleton(ShadowEngine)
     traces: providers.Singleton[TraceRecorder] = providers.Singleton(TraceRecorder)
