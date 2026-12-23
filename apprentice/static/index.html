@@ -1,0 +1,263 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>APPRENTICE — AI That Learns a Job While You Sleep</title>
+  <style>
+    :root {
+      --bg: #09090b; --card: #111116; --border: #27272a; --text: #f4f4f5; --muted: #a1a1aa;
+      --indigo: #6366f1; --emerald: #10b981; --amber: #f59e0b; --rose: #f43f5e; --sky: #0ea5e9;
+    }
+    * { box-sizing: border-box; font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+    body { margin: 0; background: var(--bg); color: var(--text); padding: 24px; line-height: 1.45; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
+    .header { display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 22px; gap: 16px; flex-wrap: wrap; }
+    h1 { margin: 0; font-size: 24px; letter-spacing: -0.02em; }
+    .pitch { color: var(--muted); font-size: 13px; margin-top: 4px; max-width: 780px; }
+    .grid { display: grid; grid-template-columns: repeat(12, 1fr); gap: 16px; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 16px; }
+    .span-4 { grid-column: span 4; } .span-6 { grid-column: span 6; } .span-8 { grid-column: span 8; } .span-12 { grid-column: span 12; }
+    @media (max-width: 1000px) { .span-4, .span-6, .span-8 { grid-column: span 12; } }
+    .label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); margin-bottom: 10px; font-weight: 600; }
+    button { cursor: pointer; border: none; border-radius: 8px; padding: 9px 14px; font-weight: 600; font-size: 13px; color: #fff; background: var(--indigo); }
+    button:hover { opacity: 0.9; }
+    button.sec { background: #27272a; } button.warn { background: var(--amber); color: #09090b; } button.green { background: var(--emerald); color: #052e16; } button.red { background: var(--rose); }
+    input, select, textarea { width: 100%; background: #09090b; border: 1px solid var(--border); color: var(--text); border-radius: 8px; padding: 8px 10px; font-size: 13px; }
+    .pill { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; border: 1px solid var(--border); }
+    .Observer { background: rgba(161,161,170,0.15); color: #d4d4d8; }
+    .Intern { background: rgba(14,165,233,0.18); color: #7dd3fc; border-color: #0284c7; }
+    .Associate { background: rgba(245,158,11,0.18); color: #fcd34d; border-color: #d97706; }
+    .Owner { background: rgba(16,185,129,0.2); color: #6ee7b7; border-color: #059669; }
+    .bar-wrap { margin: 8px 0; }
+    .bar-bg { background: #18181b; height: 14px; border-radius: 7px; overflow: hidden; border: 1px solid var(--border); }
+    .bar-fill { height: 100%; transition: width 0.35s ease; }
+    .skill-node { padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; margin-bottom: 6px; background: #09090b; }
+    .scroll-box { max-height: 260px; overflow-y: auto; padding-right: 4px; }
+    .kv { display: flex; justify-content: space-between; font-size: 13px; padding: 4px 0; border-bottom: 1px solid #18181b; }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <div>
+      <h1>APPRENTICE <span class="pill Intern">KaveriCart Help Desk</span></h1>
+      <div class="pitch">"Don't program it and don't prompt it. Show it the work. Tomorrow it will show you what it learned, what it still can't do, and what it wants to ask you." — Watch &rarr; Imagine &rarr; Practise &rarr; Prove &rarr; Graduate</div>
+    </div>
+    <div style="display:flex; gap:8px;">
+      <button class="sec" onclick="resetDemo()">Reset Session</button>
+    </div>
+  </div>
+
+  <div class="grid">
+    <!-- 1. CEO WOW LOOP CONTROLS -->
+    <div class="card span-6">
+      <div class="label">1. Watch &rarr; Ask &rarr; Sleep Cycle &rarr; Sealed Exam</div>
+      <div style="margin-bottom:10px;">
+        <div style="font-size:12px; color:var(--muted); margin-bottom:4px;">CEO Rule Taught Live:</div>
+        <input id="ceo-rule" value="Refunds above ₹5,000 go to finance unless the customer is a partner" />
+      </div>
+      <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:12px;">
+        <button onclick="doWatch()">1) Teach 3 Examples (Watch)</button>
+        <button class="warn" onclick="doTryHard()">2) Try Hard Case &amp; Ask Question</button>
+        <button onclick="doNightCycle()">3) Run Night Cycle (Dream &amp; Forge)</button>
+        <button class="green" onclick="doSitExam()">4) Sit Sealed Exam (60 Unseen)</button>
+      </div>
+      <div id="question-box" class="mono" style="background:#09090b; border:1px solid var(--border); padding:10px; border-radius:8px; margin-bottom:10px; display:none;">
+        <div style="color:#fcd34d; font-weight:700; margin-bottom:4px;">APPRENTICE HIGHEST-IMPACT QUESTION:</div>
+        <div id="q-text" style="margin-bottom:8px;"></div>
+        <input id="q-answer" placeholder="Type rule answer e.g. 'Open chargebacks always freeze payout in risk_compliance'" style="margin-bottom:8px;" />
+        <button class="warn" onclick="doAnswerQuestion()">Teach Answer &rarr; Compile Skill + Test</button>
+      </div>
+      <div id="step-log" class="mono" style="background:#09090b; border:1px solid var(--border); padding:10px; border-radius:8px; min-height:90px; white-space:pre-wrap;">Click step 1 to teach KaveriCart Help Desk live...</div>
+    </div>
+
+    <!-- 2. EXAM LEARNING CURVE & AUTONOMY LADDER -->
+    <div class="card span-6">
+      <div class="label">2. Sealed Exam Curve (vs Plain 3B Model Baseline) &amp; Autonomy Ladder</div>
+      <div id="curve-box" style="margin-bottom:14px;"></div>
+      <div class="label">Autonomy Ladder Per Task Type (Demotes Automatically on Slippage)</div>
+      <div id="ladder-box"></div>
+    </div>
+
+    <!-- 3. GROWING SKILL TREE + DREAM STREAM -->
+    <div class="card span-6">
+      <div class="label">3. Skill Forge Tree (<span id="skill-count">0</span> Verified Regression-Gated Skills)</div>
+      <div id="skill-tree-box" class="scroll-box">No skills yet — run Step 1 (Watch) or Step 3 (Night Cycle).</div>
+    </div>
+
+    <!-- 4. THREE MEMORIES + LIVE AGENT TEAM + STUDENT MODEL -->
+    <div class="card span-6">
+      <div class="label">4. Agent Team Activity, Three Memories &amp; Student Model Offload</div>
+      <div id="memories-bar" class="mono" style="margin-bottom:8px; color:var(--muted);"></div>
+      <div id="team-box" class="scroll-box mono"></div>
+    </div>
+
+    <!-- 5. CEO LIVE UNSEEN TICKET & REWIND/REPLAY -->
+    <div class="card span-12">
+      <div class="label">5. CEO Live Unseen Ticket Test &amp; Rewind / Replay</div>
+      <div style="display:grid; grid-template-columns: repeat(6, 1fr); gap:8px; margin-bottom:10px;">
+        <div><small style="color:var(--muted)">Task Type</small><select id="lc-type"><option value="refund">refund</option><option value="warranty">warranty</option><option value="billing_invoice">billing_invoice</option><option value="fraud_dispute">fraud_dispute</option></select></div>
+        <div><small style="color:var(--muted)">Amount (INR)</small><input id="lc-amt" type="number" value="8500" /></div>
+        <div><small style="color:var(--muted)">Days Since Delivery</small><input id="lc-days" type="number" value="6" /></div>
+        <div><small style="color:var(--muted)">Partner?</small><select id="lc-partner"><option value="false">No</option><option value="true">Yes (Partner)</option></select></div>
+        <div><small style="color:var(--muted)">Tier</small><select id="lc-tier"><option value="standard">standard</option><option value="vip">vip</option></select></div>
+        <div><small style="color:var(--muted)">Chargeback Open?</small><select id="lc-cb"><option value="false">No</option><option value="true">Yes (Chargeback)</option></select></div>
+      </div>
+      <div style="display:flex; gap:8px; margin-bottom:10px;">
+        <input id="lc-text" value="Customer wants ₹8,500 refund on ORD-LIVE-777 delivered 6 days ago." />
+        <button class="green" style="white-space:nowrap;" onclick="doLiveCase()">Test Live Case</button>
+        <button class="sec" style="white-space:nowrap;" onclick="doRewindPartner()">Rewind: Flip Partner Flag</button>
+      </div>
+      <div id="live-result" class="mono" style="background:#09090b; border:1px solid var(--border); padding:10px; border-radius:8px; white-space:pre-wrap;">Enter any brand-new unseen ticket above and click "Test Live Case".</div>
+    </div>
+  </div>
+
+  <script>
+    let lastQuestionId = null;
+    let lastLiveCase = null;
+
+    async function postJson(url, body = {}) {
+      const r = await fetch(url, { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body) });
+      return r.json();
+    }
+
+    function renderState(st) {
+      document.getElementById('skill-count').textContent = st.skills_count || 0;
+
+      // Render Exam Curve (Plain Baseline vs Nights)
+      const curveBox = document.getElementById('curve-box');
+      const rows = [];
+      if (st.plain_baseline_report) {
+        rows.push({ label: `Plain Baseline (${st.plain_baseline_report.model_name}, 4 examples)`, acc: st.plain_baseline_report.exact_action_and_queue_accuracy_pct, color: '#f43f5e' });
+      }
+      for (const p of (st.exam_curve || [])) {
+        rows.push({ label: `${p.stage} (${p.skills_count} skills)`, acc: p.accuracy_pct, color: '#10b981' });
+      }
+      curveBox.innerHTML = rows.length ? rows.map(r => `
+        <div class="bar-wrap">
+          <div style="display:flex; justify-content:space-between; font-size:12px;"><span>${r.label}</span><b>${r.acc}%</b></div>
+          <div class="bar-bg"><div class="bar-fill" style="width:${r.acc}%; background:${r.color};"></div></div>
+        </div>`).join('') : '<div class="mono" style="color:var(--muted)">Sit the Sealed Exam to plot scores next to the 31.67% plain baseline.</div>';
+
+      // Render Autonomy Ladder
+      const lad = st.autonomy_ladder || {};
+      document.getElementById('ladder-box').innerHTML = Object.entries(lad).map(([task, info]) => `
+        <div class="kv">
+          <span><b>${task}</b> (exam: ${info.last_exam_accuracy_pct}%)</span>
+          <span class="pill ${info.level}">${info.level}</span>
+        </div>`).join('');
+
+      // Render Skill Tree
+      const tree = st.skill_tree || [];
+      document.getElementById('skill-tree-box').innerHTML = tree.length ? tree.map(s => `
+        <div class="skill-node" style="margin-left:${s.parent_id ? '18px' : '0px'};">
+          <div><b>${s.name}</b> <span class="pill Intern">${s.task_type}</span> <span class="mono" style="color:var(--muted)">prio=${s.priority} (${s.source})</span></div>
+          <div class="mono" style="color:var(--emerald)">${s.action} -> ${s.queue} | wins=${s.wins} losses=${s.losses}</div>
+        </div>`).join('') : '<div class="mono" style="color:var(--muted)">No skills published yet.</div>';
+
+      // Memories + Student stats
+      const m = st.memories || {};
+      const sr = st.student_routing || {};
+      document.getElementById('memories-bar').textContent =
+        `Memories [Episodic=${m.episodic_active||0}, Semantic=${m.semantic_active||0}, Procedural=${m.procedural_active||0}, Retired=${m.retired_history_preserved||0}] | Student (${sr.student_model || 'qwen3-1.7b'}): ${sr.routine_local_count || 0} routine local / ${sr.teacher_escalated_count || 0} teacher`;
+
+      // Team events
+      document.getElementById('team-box').innerHTML = (st.team_events || []).slice().reverse().map(e =>
+        `<div style="padding:3px 0; border-bottom:1px solid #18181b;">[${e.night === 0 ? 'Day' : 'N'+e.night}] <b style="color:#7dd3fc">${e.agent}</b>: ${e.action} — ${e.detail}</div>`
+      ).join('');
+    }
+
+    async function refresh() { renderState(await fetch('/api/state').then(r => r.json())); }
+
+    async function resetDemo() {
+      const d = await postJson('/api/reset');
+      document.getElementById('question-box').style.display = 'none';
+      document.getElementById('step-log').textContent = 'Session reset cleanly.';
+      renderState(d.state);
+    }
+
+    async function doWatch() {
+      const d = await postJson('/api/watch', { ceo_rule_text: document.getElementById('ceo-rule').value });
+      document.getElementById('step-log').textContent =
+        `WATCHER COMPLETE: Approved Job Map for ${d.job_map.company}\nSeeded ${d.job_map.seeded_skills.length} starter skills from 3 CEO demos:\n  ${d.job_map.seeded_skills.join(', ')}`;
+      renderState(d.state);
+    }
+
+    async function doTryHard() {
+      const d = await postJson('/api/try-hard');
+      document.getElementById('step-log').textContent =
+        `TRIED HARD CASE (${d.hard_case.case_id}): ${d.hard_case.ticket_text}\n` +
+        `Attempted: ${d.attempt.action} (${d.attempt.queue}) | Confidence=${d.attempt.confidence} | Hand over=${d.attempt.hand_over_to_human}`;
+      if (d.question) {
+        lastQuestionId = d.question.question_id;
+        document.getElementById('question-box').style.display = 'block';
+        document.getElementById('q-text').textContent = d.question.prompt_to_human;
+      }
+      renderState(d.state);
+    }
+
+    async function doAnswerQuestion() {
+      if (!lastQuestionId) return;
+      const d = await postJson('/api/answer-question', { question_id: lastQuestionId, human_answer: document.getElementById('q-answer').value });
+      document.getElementById('question-box').style.display = 'none';
+      document.getElementById('step-log').textContent =
+        `ANSWER COMPILED TO SKILL: ${d.compiled_action} -> ${d.compiled_queue} (regression suite size: ${d.skill_forge_result.regression_suite_size})`;
+      renderState(d.state);
+    }
+
+    async function doNightCycle() {
+      const d = await postJson('/api/night-cycle', { max_cases: 90, max_new_skills: 5 });
+      document.getElementById('step-log').textContent =
+        `NIGHT ${d.night} COMPLETE: Practiced ${d.cases_practiced} cases (passed=${d.practice_passed}, failed=${d.practice_failed})\n` +
+        `Forged ${d.new_skills_forged.length} regression-gated skill(s): ${d.new_skills_forged.join(', ') || 'none needed'}\n` +
+        `World Model calibration error: ${d.world_model_calibration.world_model_error_rate_pct}% | LoRA dataset: ${d.lora_export.verified_examples_exported} examples`;
+      if (d.next_question) {
+        lastQuestionId = d.next_question.question_id;
+        document.getElementById('question-box').style.display = 'block';
+        document.getElementById('q-text').textContent = d.next_question.prompt_to_human;
+      }
+      renderState(d.state);
+    }
+
+    async function doSitExam() {
+      const d = await postJson('/api/exam/sit');
+      const r = d.exam_report;
+      document.getElementById('step-log').textContent =
+        `SEALED EXAM GRADED BLINDLY (${r.cases_evaluated} unseen cases):\n` +
+        `Exact Action + Queue Score: ${r.exact_action_and_queue_accuracy_pct}% (${r.cases_evaluated - r.failure_count}/${r.cases_evaluated})\n` +
+        `Per task: ` + Object.entries(r.per_task_type).map(([k, v]) => `${k}=${v.accuracy_pct}%`).join(' | ');
+      renderState(d.state);
+    }
+
+    async function doLiveCase() {
+      const payload = {
+        task_type: document.getElementById('lc-type').value,
+        amount_inr: Number(document.getElementById('lc-amt').value),
+        days_since_delivery: Number(document.getElementById('lc-days').value),
+        is_partner: document.getElementById('lc-partner').value === 'true',
+        customer_tier: document.getElementById('lc-tier').value,
+        chargeback_open: document.getElementById('lc-cb').value === 'true',
+        ticket_text: document.getElementById('lc-text').value,
+      };
+      const d = await postJson('/api/live-case', payload);
+      lastLiveCase = d.case;
+      const dec = d.decision;
+      document.getElementById('live-result').textContent =
+        `ANSWER: ${dec.action} -> queue '${dec.queue}'\n` +
+        `SKILL USED: ${dec.skill_name} (${dec.skill_id}) | Mode: ${dec.deliberation_mode}\n` +
+        `CONFIDENCE: ${dec.confidence} | Hand over: ${dec.hand_over_to_human} | Autonomy Mode: ${dec.autonomy_execution_mode} | Student Tier: ${dec.routed_to_student_model}`;
+      renderState(d.state);
+    }
+
+    async function doRewindPartner() {
+      if (!lastLiveCase) { await doLiveCase(); }
+      const d = await postJson('/api/rewind', { original_case: lastLiveCase, fact_overrides: { is_partner: !lastLiveCase.is_partner } });
+      document.getElementById('live-result').textContent =
+        `REWIND & REPLAY (flipped is_partner=${!lastLiveCase.is_partner}):\n` +
+        `BEFORE: ${d.before_decision.action} (${d.before_decision.queue})  -->  AFTER: ${d.after_decision.action} (${d.after_decision.queue}) | Changed=${d.decision_changed}`;
+    }
+
+    refresh();
+  </script>
+</body>
+</html>
