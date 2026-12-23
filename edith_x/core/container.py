@@ -6,7 +6,11 @@ from dependency_injector import containers, providers
 from edith_x.core.config import Settings, get_settings
 from edith_x.modules.context.service import ContextBuilderService
 from edith_x.modules.execution.service import ExecutionService
+from edith_x.modules.gateway.approvals import ApprovalQueue
 from edith_x.modules.gateway.budget import BudgetGovernor
+from edith_x.modules.observability.traces import TraceRecorder
+from edith_x.modules.policy.rules import PolicyRuleEngine
+from edith_x.modules.router.shadow import ShadowEngine
 from edith_x.modules.gateway.service import GatewayService
 from edith_x.modules.identity.service import IdentityService
 from edith_x.modules.intent.service import IntentService
@@ -44,7 +48,11 @@ class Container(containers.DeclarativeContainer):
     )
 
     budget: providers.Singleton[BudgetGovernor] = providers.Singleton(BudgetGovernor)
+    approvals: providers.Singleton[ApprovalQueue] = providers.Singleton(ApprovalQueue)
+    policy_rules: providers.Singleton[PolicyRuleEngine] = providers.Singleton(PolicyRuleEngine)
     prompt_registry: providers.Singleton[PromptRegistry] = providers.Singleton(PromptRegistry)
+    shadow: providers.Singleton[ShadowEngine] = providers.Singleton(ShadowEngine)
+    traces: providers.Singleton[TraceRecorder] = providers.Singleton(TraceRecorder)
     live_eval: providers.Singleton[LiveEvalEngine] = providers.Singleton(LiveEvalEngine)
 
     intent: providers.Singleton[IntentService] = providers.Singleton(

@@ -853,6 +853,46 @@ def build_pitch_deck(output_path: str):
         p_i.space_after = Pt(6)
 
     # ══════════════════════════════════════════════════════════════════════════
+    # ══════════════════════════════════════════════════════════════════════════
+    # SLIDE 11B: COMPETITIVE MOAT — AUTONOMOUS CONTROL PLANE (M18–M24)
+    # ══════════════════════════════════════════════════════════════════════════
+    s11b = prs.slides.add_slide(blank_layout)
+    set_slide_background(s11b)
+    add_header(
+        s11b,
+        "COMPETITIVE MOAT (M18–M24)",
+        "Beyond Basic Proxying: Autonomous AI Control Plane",
+        "Capabilities LiteLLM, Helicone & Cloudflare leave fragmented across 5 separate vendors.",
+    )
+
+    moat_cards = [
+        ("FinOps Auto-Downshift (M18)", "Gracefully shifts L3 cloud -> L1 local at 80% spend cap instead of breaking apps with 429 outages.", C_EMERALD),
+        ("GitOps Prompts & Rollback (M19)", "Version prompts, split Canary A/B traffic, and auto-rollback if live eval quality drops.", C_CYAN),
+        ("Shadow Mode Migration (M21)", "Mirrors live traffic to local/8B models asynchronously, proving quality parity before cutting spend.", C_GOLD),
+        ("Policy-as-Code & HITL (M22–M23)", "Hot-reload rules + HTTP 202 human approval queue + PDF SOC2/GDPR/DPDP compliance certificates.", C_PURPLE),
+    ]
+    for idx, (m_title, m_desc, m_col) in enumerate(moat_cards):
+        col = idx % 2
+        row = idx // 2
+        x = 0.8 + col * 6.0
+        y = 2.0 + row * 2.4
+        add_card(s11b, x, y, 5.7, 2.1, border_color=m_col)
+        tb_m = s11b.shapes.add_textbox(Inches(x + 0.3), Inches(y + 0.25), Inches(5.1), Inches(1.6))
+        tf_m = tb_m.text_frame
+        tf_m.word_wrap = True
+        p_mt = tf_m.paragraphs[0]
+        p_mt.text = m_title
+        p_mt.font.name = FONT_HEAD
+        p_mt.font.size = Pt(16)
+        p_mt.font.bold = True
+        p_mt.font.color.rgb = m_col
+        p_mt.space_after = Pt(8)
+        p_md = tf_m.add_paragraph()
+        p_md.text = m_desc
+        p_md.font.name = FONT_BODY
+        p_md.font.size = Pt(12)
+        p_md.font.color.rgb = C_TEXT_WHITE
+
     # SLIDE 12: CONCLUSION & CALL TO ACTION
     # ══════════════════════════════════════════════════════════════════════════
     s12 = prs.slides.add_slide(blank_layout)
@@ -882,7 +922,7 @@ def build_pitch_deck(output_path: str):
     p_b = tf.add_paragraph()
     p_b.text = (
         "EDITH-X transforms unmonitored AI liabilities into audited, cost-effective corporate intelligence. "
-        "With 85 verified test suites, audited sub-millisecond latencies, and drop-in OpenAI SDK compatibility, "
+        "With 134 automated verification suites, sub-millisecond L0 caching, FinOps auto-downshift, and OpenAI SDK compatibility, "
         "production deployment takes under 15 minutes."
     )
     p_b.font.name = FONT_BODY
@@ -893,7 +933,7 @@ def build_pitch_deck(output_path: str):
     cta_items = [
         "📦 Docker & Kubernetes Ready: docker-compose.yml and Helm deployment configs included.",
         "📊 Live ROI Dashboard: Visual web control center and Prometheus /metrics monitoring.",
-        "🔗 GitHub Repository: Fully open, documented, and production certified (github.com/Ay24/EDITH_X).",
+        "🔗 GitHub Repository: Fully open, documented, and audited (github.com/Ay24/EDITH_X).",
     ]
     for it in cta_items:
         p_c = tf.add_paragraph()

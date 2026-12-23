@@ -607,6 +607,10 @@
         <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4"/></svg>
         Prompts & Evals
       </button>
+      <button class="nav-btn" onclick="switchPage('governance')">
+        <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"/></svg>
+        Governance & Shadow
+      </button>
     </nav>
 
     <div class="endpoint-selector">
@@ -1041,6 +1045,52 @@
       </div>
     </div>
 
+    <!-- ════════ PAGE 8: POLICY-AS-CODE, HITL APPROVALS, SHADOW MODE & COMPLIANCE ════════ -->
+    <div id="page-governance" class="page-view">
+      <div class="section-header">
+        <div>
+          <h2 class="section-title">Autonomous Governance, HITL Approvals & Shadow Mode</h2>
+          <p class="section-subtitle">Hot-reloadable Policy-as-Code rules, human sign-off queue for risky agent actions, shadow traffic mirroring, and cryptographic compliance certificates.</p>
+        </div>
+        <div style="display: flex; gap: 10px;">
+          <button class="btn-primary" onclick="refreshGovernance()">Sync Control Plane</button>
+          <a href="/edith/v1/compliance/certificate?format=pdf" target="_blank" class="btn-primary" style="text-decoration: none; background: var(--emerald);">Download Compliance PDF</a>
+        </div>
+      </div>
+
+      <div class="firewall-layout">
+        <div class="card">
+          <div class="card-label">DECLARATIVE POLICY-AS-CODE & HITL QUEUE</div>
+          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 10px;">
+            <input type="text" id="pol-name" value="Gate Financial Wire Ops" class="mono" placeholder="Rule name" style="background: #09090b; border: 1px solid var(--card-border); padding: 8px; border-radius: 6px; color: #fff;">
+            <input type="text" id="pol-kw" value="wire transfer|drop table" class="mono" placeholder="Keyword regex" style="background: #09090b; border: 1px solid var(--card-border); padding: 8px; border-radius: 6px; color: #fff;">
+          </div>
+          <div style="display: flex; gap: 8px; margin-bottom: 12px;">
+            <select id="pol-action" class="endpoint-select" style="flex: 1;">
+              <option value="require_approval">Require Human Approval (HTTP 202 Queue)</option>
+              <option value="require_local">Enforce Local Sovereign Execution</option>
+              <option value="block">Hard Block (HTTP 403)</option>
+            </select>
+            <button class="btn-primary" onclick="addPolicyRule()">Deploy Rule</button>
+          </div>
+          <div class="redacted-box mono" id="policy-rules-box" style="max-height: 150px; overflow-y: auto; margin-bottom: 12px;">Loading active rules...</div>
+          <div class="card-label">PENDING HUMAN APPROVAL QUEUE</div>
+          <div class="redacted-box mono" id="hitl-queue-box" style="max-height: 160px; overflow-y: auto;">No pending approvals.</div>
+        </div>
+
+        <div class="card">
+          <div class="card-label">SHADOW MODE MIGRATION & TRACE TIME-MACHINE</div>
+          <div style="display: flex; gap: 8px; margin-bottom: 12px;">
+            <input type="text" id="shadow-challenger" value="nvidia_nim/meta/llama-3.1-8b-instruct" class="mono" style="flex: 1; background: #09090b; border: 1px solid var(--card-border); padding: 8px; border-radius: 6px; color: #fff;">
+            <button class="btn-primary" onclick="enableShadowMode()">Mirror 25% L3 → Local/8B</button>
+          </div>
+          <div class="redacted-box mono" id="shadow-report-box" style="max-height: 160px; overflow-y: auto; margin-bottom: 12px;">Shadow mirroring standby...</div>
+          <div class="card-label">RECENT EXECUTION TRACES</div>
+          <div class="redacted-box mono" id="traces-list-box" style="max-height: 160px; overflow-y: auto;">Run queries in Gateway Live to inspect full traces...</div>
+        </div>
+      </div>
+    </div>
+
   </main>
 
   <!-- ── Floating Toast ── -->
@@ -1091,6 +1141,7 @@
 
       if (pageId === 'finops') { refreshFinOps(); runRoiSimulation(); }
       if (pageId === 'prompts') { refreshPromptsAndEvals(); }
+      if (pageId === 'governance') { refreshGovernance(); }
     }
 
     function showToast(msg, isSuccess = true) {
@@ -1499,6 +1550,83 @@
       const r = await resp.json();
       showToast(`Rolled back ${slug} to v${r.active_production_version}!`);
       refreshPromptsAndEvals();
+    }
+
+    // ── Policy-as-Code, HITL Approvals, Shadow Mode & Traces ──
+    async function refreshGovernance() {
+      try {
+        const [rResp, aResp, sResp, tResp] = await Promise.all([
+          fetch(`${currentBackend}/edith/v1/policies/rules`, { headers: { 'Authorization': 'Bearer demo-key' } }),
+          fetch(`${currentBackend}/edith/v1/approvals`, { headers: { 'Authorization': 'Bearer demo-key' } }),
+          fetch(`${currentBackend}/edith/v1/shadow/report`, { headers: { 'Authorization': 'Bearer demo-key' } }),
+          fetch(`${currentBackend}/edith/v1/traces?limit=8`, { headers: { 'Authorization': 'Bearer demo-key' } })
+        ]);
+        const rules = (await rResp.json()).rules || [];
+        const approvals = (await aResp.json()).approvals || [];
+        const shadow = await sResp.json();
+        const traces = (await tResp.json()).traces || [];
+
+        document.getElementById('policy-rules-box').innerText = rules.length
+          ? rules.map(r => `[${r.id}] ${r.name} -> ${r.action.toUpperCase()} (match: ${r.keyword_pattern || 'all'})`).join('\n')
+          : 'No custom hot-reloaded rules deployed yet.';
+
+        document.getElementById('hitl-queue-box').innerHTML = approvals.length
+          ? approvals.map(a =>
+              `<div style="margin-bottom:8px;border-bottom:1px solid #27272a;padding-bottom:6px;">
+                <div><strong>${a.approval_id}</strong> [${a.status.toUpperCase()}] risk=${a.risk} — ${a.goal_preview}</div>
+                ${a.status === 'pending' ? `<button class="vector-btn" style="margin-top:4px;color:var(--emerald);border-color:var(--emerald);" onclick="approveAndRun('${a.approval_id}')">✓ Approve & Execute</button>` : ''}
+              </div>`
+            ).join('')
+          : 'No high-risk approvals in queue.';
+
+        document.getElementById('shadow-report-box').innerText =
+          `VERDICT: ${shadow.migration_verdict} | SAMPLES: ${shadow.samples}\n` +
+          `QUALITY PARITY: ${shadow.avg_quality_parity_pct}% | COST SAVINGS: ${shadow.avg_cost_savings_pct}% | LATENCY DELTA: ${shadow.avg_latency_delta_ms}ms`;
+
+        document.getElementById('traces-list-box').innerText = traces.length
+          ? traces.map(t => `[${t.run_id}] ${t.layer} | ${t.model} | Eval=${t.eval?.overall} | Cost=$${(t.cost_usd||0).toFixed(5)}`).join('\n')
+          : 'No traces recorded yet.';
+      } catch (err) {
+        showToast('Governance sync failed: ' + err.message, false);
+      }
+    }
+
+    async function addPolicyRule() {
+      const name = document.getElementById('pol-name').value.trim();
+      const kw = document.getElementById('pol-kw').value.trim();
+      const action = document.getElementById('pol-action').value;
+      await fetch(`${currentBackend}/edith/v1/policies/rules`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer demo-key' },
+        body: JSON.stringify({ name, keyword_pattern: kw || null, action })
+      });
+      showToast(`Hot-deployed policy rule: ${name}`);
+      refreshGovernance();
+    }
+
+    async function approveAndRun(id) {
+      await fetch(`${currentBackend}/edith/v1/approvals/${id}/decide`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer demo-key' },
+        body: JSON.stringify({ decision: 'approved', note: 'Approved from Control Center' })
+      });
+      await fetch(`${currentBackend}/edith/v1/approvals/${id}/execute`, {
+        method: 'POST',
+        headers: { 'Authorization': 'Bearer demo-key' }
+      });
+      showToast(`Approved and executed ${id}!`);
+      refreshGovernance();
+    }
+
+    async function enableShadowMode() {
+      const model = document.getElementById('shadow-challenger').value.trim();
+      await fetch(`${currentBackend}/edith/v1/shadow/rules`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer demo-key' },
+        body: JSON.stringify({ challenger_model: model, mirror_pct: 0.25, source_layer: 'any' })
+      });
+      showToast(`Shadow Mode active: mirroring 25% traffic to ${model}`);
+      refreshGovernance();
     }
 
     // Initial load

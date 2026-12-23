@@ -1,6 +1,7 @@
 """EDITH-X FastAPI REST Interface — OpenAI-compatible + native endpoints."""
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import time
@@ -11,7 +12,7 @@ from typing import Any, AsyncGenerator
 import structlog
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -78,6 +79,7 @@ class EdithOptions(BaseModel):
     memory: bool = True
     policy_context: str = ""
     prompt_slug: str | None = None
+    approval_id: str | None = None
 
 
 class ChatCompletionRequest(BaseModel):
@@ -96,6 +98,7 @@ class GoalRequest(BaseModel):
     autonomy: str = "autonomous"
     memory: bool = True
     prompt_slug: str | None = None
+    approval_id: str | None = None
 
 
 class DocumentRequest(BaseModel):
@@ -228,6 +231,17 @@ async def chat_completions(
     if policy.blocked:
         raise HTTPException(status_code=403, detail=policy.block_reason)
 
+    rule_eval, hitl_response = _evaluate_policy_and_hitl(
+        auth=auth,
+        intent=intent,
+        policy=policy,
+        sanitized_goal=sanitized_goal,
+        approval_id=request.edith_options.approval_id if request.edith_options else None,
+        meta_payload={"model": request.model, "prompt_slug": request.edith_options.prompt_slug if request.edith_options else None},
+    )
+    if hitl_response is not None:
+        return hitl_response
+
     # FinOps Budget Governor: graceful L3->L1 downshift on soft cap, block on hard limit if configured
     budget_eval = budget_svc.evaluate_budget(
         org_id=auth.org_id,
@@ -289,6 +303,52 @@ async def chat_completions(
     )
     if prompt_slug and prompt_version is not None:
         prompt_reg.record_eval(prompt_slug, prompt_version, eval_rec.overall_score)
+
+    run_id = state.get("run_id", f"run-{uuid.uuid4().hex[:8]}")
+    # Trace Time-Machine (M24)
+    container.traces().record({
+        "run_id": run_id,
+        "org_id": auth.org_id,
+        "user_id": auth.user_id,
+        "role": auth.role,
+        "goal": sanitized_goal,
+        "response": response_text,
+        "layer": layer_used,
+        "model": model_used,
+        "cache_hit": state.get("cache_hit", False),
+        "cost_usd": cost_usd,
+        "cost_saved_usd": state.get("cost_saved_usd", 0.0),
+        "latency_ms": int(state.get("latency_ms", 0) or 0),
+        "tokens_input": state.get("tokens_input", 0),
+        "tokens_output": state.get("tokens_output", 0),
+        "eval": {
+            "overall": eval_rec.overall_score,
+            "grounding": eval_rec.grounding_score,
+            "relevance": eval_rec.relevance_score,
+            "safety": eval_rec.safety_score,
+            "passed": eval_rec.passed,
+        },
+        "matched_policy_rules": rule_eval["matched_rule_names"],
+        "budget_status": budget_eval.status,
+        "prompt_slug": prompt_slug,
+        "prompt_version": prompt_version,
+    })
+
+    # Async Shadow Mode Mirroring (M21) — zero user latency penalty
+    shadow_rule = container.shadow().should_mirror(auth.org_id, run_id, layer_used)
+    if shadow_rule and not state.get("cache_hit"):
+        asyncio.create_task(
+            _execute_shadow_probe(
+                org_id=auth.org_id,
+                run_id=run_id,
+                goal=sanitized_goal,
+                primary_model=model_used,
+                primary_score=eval_rec.overall_score,
+                primary_cost_usd=cost_usd,
+                primary_latency_ms=int(state.get("latency_ms", 0) or 0),
+                shadow_rule=shadow_rule,
+            )
+        )
 
     return {
         "id": f"chatcmpl-{uuid.uuid4().hex[:8]}",
@@ -373,6 +433,17 @@ async def run_goal(
     if policy.blocked:
         raise HTTPException(status_code=403, detail=policy.block_reason)
 
+    rule_eval, hitl_response = _evaluate_policy_and_hitl(
+        auth=auth,
+        intent=intent,
+        policy=policy,
+        sanitized_goal=sanitized_goal,
+        approval_id=request.approval_id,
+        meta_payload={"prompt_slug": request.prompt_slug},
+    )
+    if hitl_response is not None:
+        return hitl_response
+
     budget_eval = budget_svc.evaluate_budget(
         org_id=auth.org_id,
         user_id=auth.user_id,
@@ -419,8 +490,52 @@ async def run_goal(
     if request.prompt_slug and prompt_version is not None:
         prompt_reg.record_eval(request.prompt_slug, prompt_version, eval_rec.overall_score)
 
+    run_id = state.get("run_id") or f"run-{uuid.uuid4().hex[:8]}"
+    container.traces().record({
+        "run_id": run_id,
+        "org_id": auth.org_id,
+        "user_id": auth.user_id,
+        "role": auth.role,
+        "goal": sanitized_goal,
+        "response": sanitized_response,
+        "layer": layer_used,
+        "model": model_used,
+        "cache_hit": state.get("cache_hit", False),
+        "cost_usd": cost_usd,
+        "cost_saved_usd": state.get("cost_saved_usd", 0.0),
+        "latency_ms": int(state.get("latency_ms", 0) or 0),
+        "tokens_input": state.get("tokens_input", 0),
+        "tokens_output": state.get("tokens_output", 0),
+        "eval": {
+            "overall": eval_rec.overall_score,
+            "grounding": eval_rec.grounding_score,
+            "relevance": eval_rec.relevance_score,
+            "safety": eval_rec.safety_score,
+            "passed": eval_rec.passed,
+        },
+        "matched_policy_rules": rule_eval["matched_rule_names"],
+        "budget_status": budget_eval.status,
+        "prompt_slug": request.prompt_slug,
+        "prompt_version": prompt_version,
+    })
+
+    shadow_rule = container.shadow().should_mirror(auth.org_id, run_id, layer_used)
+    if shadow_rule and not state.get("cache_hit"):
+        asyncio.create_task(
+            _execute_shadow_probe(
+                org_id=auth.org_id,
+                run_id=run_id,
+                goal=sanitized_goal,
+                primary_model=model_used,
+                primary_score=eval_rec.overall_score,
+                primary_cost_usd=cost_usd,
+                primary_latency_ms=int(state.get("latency_ms", 0) or 0),
+                shadow_rule=shadow_rule,
+            )
+        )
+
     return {
-        "run_id": state.get("run_id"),
+        "run_id": run_id,
         "response": sanitized_response,
         "cache_hit": state.get("cache_hit", False),
         "cost_usd": cost_usd,
@@ -831,3 +946,396 @@ async def list_governed_tools(auth: AuthContext = Depends(get_auth)) -> dict:
             "rbac_note": reason or "Permitted",
         })
     return {"role": auth.role, "tools": tools}
+
+
+# ── Shared Helpers for Policy-as-Code, HITL & Shadow Probes ──────────────────
+
+def _evaluate_policy_and_hitl(
+    *,
+    auth: AuthContext,
+    intent: Any,
+    policy: Any,
+    sanitized_goal: str,
+    approval_id: str | None,
+    meta_payload: dict[str, Any],
+) -> tuple[dict[str, Any], JSONResponse | None]:
+    rule_eval = container.policy_rules().evaluate(
+        org_id=auth.org_id,
+        role=auth.role,
+        intent_type=intent.type,
+        risk=intent.risk,
+        pii_detected=policy.pii_detected,
+        query=sanitized_goal,
+    )
+    if rule_eval["blocked"]:
+        container.identity().audit_ledger.record_event(
+            action="policy_rule_blocked",
+            user_id=auth.user_id,
+            org_id=auth.org_id,
+            details={"rules": rule_eval["matched_rule_names"], "reason": rule_eval["block_reason"]},
+        )
+        raise HTTPException(status_code=403, detail=rule_eval["block_reason"])
+    if rule_eval["requires_local"]:
+        policy.requires_local = True
+        policy.data_residency = "local"
+
+    needs_hitl = bool(rule_eval["requires_approval"] or policy.requires_human_approval)
+    if needs_hitl:
+        approved_ok = False
+        if approval_id:
+            approved_ok, _ = container.approvals().consume_if_approved(approval_id, auth.org_id)
+        if not approved_ok:
+            apr_reason = rule_eval["approval_reason"] or (
+                f"High-risk operation requires human approval (risk={intent.risk:.2f})"
+            )
+            apr = container.approvals().enqueue(
+                org_id=auth.org_id,
+                user_id=auth.user_id,
+                user_role=auth.role,
+                goal=sanitized_goal,
+                risk=intent.risk,
+                reason=apr_reason,
+                payload=meta_payload,
+            )
+            container.identity().audit_ledger.record_event(
+                action="hitl_approval_queued",
+                user_id=auth.user_id,
+                org_id=auth.org_id,
+                details={"approval_id": apr.approval_id, "reason": apr_reason},
+            )
+            return rule_eval, JSONResponse(
+                status_code=202,
+                content={
+                    "status": "pending_approval",
+                    "approval_id": apr.approval_id,
+                    "reason": apr_reason,
+                    "decide_endpoint": f"/edith/v1/approvals/{apr.approval_id}/decide",
+                    "execute_endpoint": f"/edith/v1/approvals/{apr.approval_id}/execute",
+                },
+            )
+    return rule_eval, None
+
+
+async def _execute_shadow_probe(
+    *,
+    org_id: str,
+    run_id: str,
+    goal: str,
+    primary_model: str,
+    primary_score: float,
+    primary_cost_usd: float,
+    primary_latency_ms: int,
+    shadow_rule: dict[str, Any],
+) -> None:
+    """Execute shadow model probe off the critical request path and compare LiveEval parity."""
+    from edith_x.core.interfaces import Context, ModelSelection
+    try:
+        ctx = Context(query=goal)
+        sel = ModelSelection(
+            provider=shadow_rule["challenger_provider"],
+            model=shadow_rule["challenger_model"],
+            reasoning="M21 Shadow mode zero-risk migration probe",
+            layer="L1_local",
+        )
+        res = await container.execution().execute(ctx, sel)
+        eval_shadow = container.live_eval().evaluate_run(
+            run_id=f"{run_id}-shadow",
+            org_id=org_id,
+            model=shadow_rule["challenger_model"],
+            layer="shadow_probe",
+            query=goal,
+            response=res.response,
+            latency_ms=res.latency_ms,
+            cost_usd=res.cost_usd,
+        )
+        container.shadow().record_comparison(
+            org_id=org_id,
+            run_id=run_id,
+            primary_model=primary_model,
+            primary_score=primary_score,
+            primary_cost_usd=primary_cost_usd,
+            primary_latency_ms=primary_latency_ms,
+            challenger_model=shadow_rule["challenger_model"],
+            challenger_score=eval_shadow.overall_score,
+            challenger_cost_usd=res.cost_usd,
+            challenger_latency_ms=res.latency_ms,
+        )
+    except Exception as exc:
+        log.warning("shadow_probe_failed", run_id=run_id, error=str(exc))
+
+
+# ── M21 Shadow Mode Migration Endpoints ──────────────────────────────────────
+
+class ShadowRuleRequest(BaseModel):
+    challenger_model: str = "nvidia_nim/meta/llama-3.1-8b-instruct"
+    challenger_provider: str = "nvidia_nim"
+    mirror_pct: float = 0.25
+    source_layer: str = "L3_cloud"
+    enabled: bool = True
+
+
+@app.post("/edith/v1/shadow/rules")
+async def configure_shadow_mode(
+    request: ShadowRuleRequest,
+    auth: AuthContext = Depends(get_auth),
+) -> dict:
+    """Configure async shadow traffic mirroring to benchmark a cheaper challenger model."""
+    return container.shadow().configure_rule(
+        org_id=auth.org_id,
+        challenger_model=request.challenger_model,
+        challenger_provider=request.challenger_provider,
+        mirror_pct=request.mirror_pct,
+        source_layer=request.source_layer,
+        enabled=request.enabled,
+    )
+
+
+@app.get("/edith/v1/shadow/report")
+async def get_shadow_report(auth: AuthContext = Depends(get_auth)) -> dict:
+    """Return zero-risk migration readiness verdict, quality parity %, and savings delta."""
+    return container.shadow().get_report(auth.org_id)
+
+
+# ── M22 Declarative Policy-as-Code Endpoints ─────────────────────────────────
+
+class PolicyRuleCreateRequest(BaseModel):
+    name: str
+    action: str = "require_approval"
+    role: str | None = None
+    intent_type: str | None = None
+    keyword_pattern: str | None = None
+    require_pii: bool | None = None
+    min_risk: float | None = None
+    reason: str = ""
+
+
+@app.post("/edith/v1/policies/rules")
+async def create_policy_rule(
+    request: PolicyRuleCreateRequest,
+    auth: AuthContext = Depends(get_auth),
+) -> dict:
+    """Hot-deploy a declarative governance rule without restarting the gateway."""
+    action = request.action if request.action in ("block", "require_local", "require_approval") else "require_approval"
+    rule = container.policy_rules().add_rule(
+        org_id=auth.org_id,
+        name=request.name,
+        action=action,  # type: ignore[arg-type]
+        role=request.role,
+        intent_type=request.intent_type,
+        keyword_pattern=request.keyword_pattern,
+        require_pii=request.require_pii,
+        min_risk=request.min_risk,
+        reason=request.reason,
+    )
+    container.identity().audit_ledger.record_event(
+        action="policy_rule_created",
+        user_id=auth.user_id,
+        org_id=auth.org_id,
+        details={"rule_id": rule.id, "name": rule.name, "action": rule.action},
+    )
+    return {
+        "id": rule.id,
+        "name": rule.name,
+        "action": rule.action,
+        "org_id": rule.org_id,
+        "reason": rule.reason,
+    }
+
+
+@app.get("/edith/v1/policies/rules")
+async def list_policy_rules(auth: AuthContext = Depends(get_auth)) -> dict:
+    """List active hot-reloaded declarative policy rules for the tenant."""
+    return {"rules": container.policy_rules().list_rules(auth.org_id)}
+
+
+@app.delete("/edith/v1/policies/rules/{rule_id}")
+async def delete_policy_rule(rule_id: str, auth: AuthContext = Depends(get_auth)) -> dict:
+    deleted = container.policy_rules().delete_rule(rule_id, auth.org_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail=f"Policy rule '{rule_id}' not found")
+    return {"status": "deleted", "rule_id": rule_id}
+
+
+# ── M23 Human-in-the-Loop (HITL) Approval Queue Endpoints ────────────────────
+
+class ApprovalDecisionRequest(BaseModel):
+    decision: str = "approved"
+    note: str = ""
+
+
+@app.get("/edith/v1/approvals")
+async def list_approvals(status: str | None = None, auth: AuthContext = Depends(get_auth)) -> dict:
+    """List pending and historical high-risk HITL approval requests."""
+    return {"approvals": container.approvals().list_queue(auth.org_id, status=status)}
+
+
+@app.post("/edith/v1/approvals/{approval_id}/decide")
+async def decide_approval(
+    approval_id: str,
+    request: ApprovalDecisionRequest,
+    auth: AuthContext = Depends(get_auth),
+) -> dict:
+    """Approve or reject a paused high-risk request (Admin/Member sign-off)."""
+    if auth.role not in ("admin", "member"):
+        raise HTTPException(status_code=403, detail="Only admin or member roles can approve queued actions.")
+    dec = "approved" if request.decision == "approved" else "rejected"
+    updated = container.approvals().decide(
+        approval_id=approval_id,
+        org_id=auth.org_id,
+        decision=dec,  # type: ignore[arg-type]
+        decider_id=auth.user_id,
+        note=request.note,
+    )
+    if not updated:
+        raise HTTPException(status_code=404, detail=f"Approval '{approval_id}' not found")
+    container.identity().audit_ledger.record_event(
+        action=f"hitl_approval_{dec}",
+        user_id=auth.user_id,
+        org_id=auth.org_id,
+        details={"approval_id": approval_id, "note": request.note},
+    )
+    return {
+        "approval_id": updated.approval_id,
+        "status": updated.status,
+        "decided_by": updated.decided_by,
+        "goal_preview": updated.goal[:120],
+    }
+
+
+@app.post("/edith/v1/approvals/{approval_id}/execute")
+async def execute_approved_action(
+    approval_id: str,
+    auth: AuthContext = Depends(get_auth),
+) -> dict:
+    """Execute a previously approved high-risk request using its signed approval token."""
+    apr = container.approvals().get(approval_id, auth.org_id)
+    if not apr:
+        raise HTTPException(status_code=404, detail=f"Approval '{approval_id}' not found")
+    if apr.status != "approved":
+        raise HTTPException(status_code=409, detail=f"Approval '{approval_id}' is in state '{apr.status}', must be 'approved'")
+    req = GoalRequest(
+        goal=apr.goal,
+        prompt_slug=apr.payload.get("prompt_slug"),
+        approval_id=approval_id,
+    )
+    return await run_goal(req, auth)
+
+
+# ── M24 Trace Time-Machine, Replay & Cryptographic Compliance Certificate ────
+
+class TraceReplayRequest(BaseModel):
+    prompt_slug: str | None = None
+    force_local: bool = False
+
+
+@app.get("/edith/v1/traces")
+async def list_traces(limit: int = 50, auth: AuthContext = Depends(get_auth)) -> dict:
+    """List full execution spans with eval scores, matched policies, and costs."""
+    items = container.traces().list_traces(auth.org_id, limit=limit)
+    return {"count": len(items), "traces": items}
+
+
+@app.get("/edith/v1/traces/{run_id}")
+async def get_trace(run_id: str, auth: AuthContext = Depends(get_auth)) -> dict:
+    t = container.traces().get(run_id, auth.org_id)
+    if not t:
+        raise HTTPException(status_code=404, detail=f"Trace '{run_id}' not found")
+    return t
+
+
+@app.post("/edith/v1/traces/{run_id}/replay")
+async def replay_trace(
+    run_id: str,
+    request: TraceReplayRequest,
+    auth: AuthContext = Depends(get_auth),
+) -> dict:
+    """Time-machine counterfactual replay of a historical production trace."""
+    orig = container.traces().get(run_id, auth.org_id)
+    if not orig:
+        raise HTTPException(status_code=404, detail=f"Trace '{run_id}' not found")
+    intent = await container.intent().classify(orig["goal"], auth)
+    policy = await container.policy().evaluate(intent, auth, query=orig["goal"])
+    if request.force_local:
+        policy.requires_local = True
+        policy.data_residency = "local"
+    history = []
+    if request.prompt_slug:
+        resolved = container.prompt_registry().resolve(request.prompt_slug, routing_key=f"{auth.org_id}:{run_id}")
+        if resolved:
+            history = [{"role": "system", "content": resolved[0]}]
+    state = await container.planner().run(orig["goal"], auth, intent, policy, history)
+    new_resp = state.get("final_response", "")
+    eval_rec = container.live_eval().evaluate_run(
+        run_id=f"{run_id}-replay",
+        org_id=auth.org_id,
+        model=state.get("model_selection", {}).get("model", "edith-x-auto"),
+        layer="replay",
+        query=orig["goal"],
+        response=new_resp,
+        latency_ms=int(state.get("latency_ms", 0) or 0),
+        cost_usd=float(state.get("cost_usd", 0.0) or 0.0),
+    )
+    return {
+        "original_run_id": run_id,
+        "original_cost_usd": orig.get("cost_usd", 0.0),
+        "original_eval_score": orig.get("eval", {}).get("overall", 0.0),
+        "replay_response": new_resp,
+        "replay_cost_usd": float(state.get("cost_usd", 0.0) or 0.0),
+        "replay_eval_score": eval_rec.overall_score,
+        "cost_delta_usd": round(float(state.get("cost_usd", 0.0) or 0.0) - orig.get("cost_usd", 0.0), 6),
+        "quality_delta": round(eval_rec.overall_score - orig.get("eval", {}).get("overall", 0.0), 4),
+    }
+
+
+@app.get("/edith/v1/compliance/certificate")
+async def export_compliance_certificate(
+    format: str = "json",
+    auth: AuthContext = Depends(get_auth),
+):
+    """Export a tamper-evident SOC2/GDPR/DPDP compliance attestation (JSON or PDF 1.4)."""
+    from edith_x.modules.observability.roi import ROICalculator
+    ledger = container.identity().audit_ledger
+    valid_chain, block_count = ledger.verify_integrity()
+    entries = ledger.get_entries(500)
+    org_entries = [e for e in entries if e.get("org_id") == auth.org_id]
+    events = [e for e in container.observability().get_recent_events(5000) if e.org_id == auth.org_id]
+    roi = ROICalculator.compute_live_roi(events)
+
+    cert = {
+        "certificate_id": f"cert-{uuid.uuid4().hex[:10]}",
+        "issued_at": time.time(),
+        "tenant_org_id": auth.org_id,
+        "sha256_ledger_verified": valid_chain,
+        "ledger_chain_length": block_count,
+        "tenant_audit_events": len(org_entries),
+        "gdpr_erasure_tombstones": sum(1 for e in org_entries if e.get("action") == "gdpr_erasure_tombstone"),
+        "policy_blocks_enforced": sum(1 for e in org_entries if e.get("action") == "policy_rule_blocked"),
+        "hitl_approvals_tracked": sum(1 for e in org_entries if "hitl_approval" in str(e.get("action"))),
+        "eval_summary": container.live_eval().get_leaderboard(org_id=auth.org_id),
+        "financial_roi_summary": roi,
+        "frameworks_covered": ["GDPR Art. 17", "India DPDP Act 2023", "SOC2 Audit Chain Integrity"],
+    }
+
+    if format.lower() == "pdf":
+        from edith_x.modules.document.output import OutputServices
+        body = (
+            f"Tenant Organization: {auth.org_id}\n"
+            f"SHA-256 Audit Chain Verified: {valid_chain} ({block_count} blocks)\n"
+            f"Tenant Audit Events: {cert['tenant_audit_events']} | GDPR Tombstones: {cert['gdpr_erasure_tombstones']}\n"
+            f"Requests Audited: {roi['total_requests']} | Verified Savings vs GPT-4o: ${roi['net_savings_vs_gpt4o_usd']:.4f} ({roi['savings_pct_vs_gpt4o']}%)"
+        )
+        pdf_res = OutputServices().generate_document(
+            format="pdf",
+            title=f"EDITH-X Compliance Attestation ({auth.org_id})",
+            content=body,
+            org_id=auth.org_id,
+        )
+        with open(pdf_res["file_path"], "rb") as f:
+            pdf_bytes = f.read()
+        return Response(
+            content=pdf_bytes,
+            media_type="application/pdf",
+            headers={"Content-Disposition": f'attachment; filename="edith_compliance_{auth.org_id}.pdf"'},
+        )
+
+    return cert

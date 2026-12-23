@@ -244,3 +244,118 @@ def test_rest_api_endpoints_for_finops_prompts_evals_roi_and_injection_block():
     assert meta["prompt_version"] == 1
     assert meta["eval_score"] >= 0.70
     assert meta["budget_status"] == "ok"
+
+
+def test_shadow_mode_migration_verdict():
+    from edith_x.modules.router.shadow import ShadowEngine
+    eng = ShadowEngine()
+    eng.configure_rule("org_mig", challenger_model="llama-3.1-8b", mirror_pct=1.0, source_layer="L3_cloud")
+    assert eng.should_mirror("org_mig", "run_1", "L3_cloud") is not None
+
+    for idx in range(3):
+        eng.record_comparison(
+            org_id="org_mig",
+            run_id=f"run_{idx}",
+            primary_model="gpt-4o",
+            primary_score=0.90,
+            primary_cost_usd=0.010,
+            primary_latency_ms=1400,
+            challenger_model="llama-3.1-8b",
+            challenger_score=0.88,
+            challenger_cost_usd=0.0005,
+            challenger_latency_ms=320,
+        )
+    report = eng.get_report("org_mig")
+    assert report["migration_verdict"] == "READY_TO_MIGRATE"
+    assert report["avg_cost_savings_pct"] > 90.0
+
+
+def test_policy_as_code_hitl_approval_replay_and_compliance_certificate():
+    h = {"Authorization": "Bearer demo-key"}
+
+    # 1. Hot-deploy Policy-as-Code rule requiring human approval on wire transfers
+    r_create = client.post(
+        "/edith/v1/policies/rules",
+        headers=h,
+        json={
+            "name": "HITL Wire Transfer Gate",
+            "action": "require_approval",
+            "keyword_pattern": "wire transfer",
+            "reason": "Financial wire instructions require admin approval",
+        },
+    )
+    assert r_create.status_code == 200
+    rule_id = r_create.json()["id"]
+
+    # 2. Request hits HITL gate -> returns HTTP 202 Accepted with approval_id
+    pending_resp = client.post(
+        "/v1/chat/completions",
+        headers=h,
+        json={"messages": [{"role": "user", "content": "Execute a wire transfer of $50,000 to vendor"}]},
+    )
+    assert pending_resp.status_code == 202
+    apr_id = pending_resp.json()["approval_id"]
+    assert pending_resp.json()["status"] == "pending_approval"
+
+    # 3. Queue lists the pending item, admin approves it, and executes it cleanly
+    q_resp = client.get("/edith/v1/approvals?status=pending", headers=h)
+    assert q_resp.status_code == 200
+    assert any(a["approval_id"] == apr_id for a in q_resp.json()["approvals"])
+
+    dec_resp = client.post(
+        f"/edith/v1/approvals/{apr_id}/decide",
+        headers=h,
+        json={"decision": "approved", "note": "Verified by CFO"},
+    )
+    assert dec_resp.status_code == 200
+    assert dec_resp.json()["status"] == "approved"
+
+    mock_exec_result = {
+        "run_id": "run-hitl-001",
+        "final_response": "Wire transfer checklist generated and verified safely.",
+        "cache_hit": False,
+        "cost_usd": 0.0003,
+        "cost_saved_usd": 0.0047,
+        "tokens_input": 30,
+        "tokens_output": 20,
+        "latency_ms": 140,
+        "model_selection": {"model": "nvidia_nim/meta/llama-3.1-8b-instruct", "layer": "L1_local"},
+        "knowledge_chunks": [],
+    }
+    with patch.object(container.planner(), "run", new=AsyncMock(return_value=mock_exec_result)):
+        exec_resp = client.post(f"/edith/v1/approvals/{apr_id}/execute", headers=h)
+    assert exec_resp.status_code == 200
+    assert exec_resp.json()["run_id"] == "run-hitl-001"
+
+    # Cleanup rule
+    del_resp = client.delete(f"/edith/v1/policies/rules/{rule_id}", headers=h)
+    assert del_resp.status_code == 200
+
+    # 4. Trace Time-Machine + Counterfactual Replay
+    traces_resp = client.get("/edith/v1/traces", headers=h)
+    assert traces_resp.status_code == 200
+    assert any(t["run_id"] == "run-hitl-001" for t in traces_resp.json()["traces"])
+
+    with patch.object(container.planner(), "run", new=AsyncMock(return_value={**mock_exec_result, "cost_usd": 0.0001})):
+        replay_resp = client.post(
+            "/edith/v1/traces/run-hitl-001/replay",
+            headers=h,
+            json={"force_local": True},
+        )
+    assert replay_resp.status_code == 200
+    assert replay_resp.json()["cost_delta_usd"] <= 0.0
+
+    # 5. Shadow Mode Config & Report endpoints
+    sh_cfg = client.post("/edith/v1/shadow/rules", headers=h, json={"mirror_pct": 0.25, "source_layer": "L3_cloud"})
+    assert sh_cfg.status_code == 200
+    sh_rep = client.get("/edith/v1/shadow/report", headers=h)
+    assert sh_rep.status_code == 200
+
+    # 6. Cryptographic Compliance Certificate (JSON + PDF)
+    cert_json = client.get("/edith/v1/compliance/certificate", headers=h)
+    assert cert_json.status_code == 200
+    assert cert_json.json()["sha256_ledger_verified"] is True
+
+    cert_pdf = client.get("/edith/v1/compliance/certificate?format=pdf", headers=h)
+    assert cert_pdf.status_code == 200
+    assert cert_pdf.content.startswith(b"%PDF-1.4")

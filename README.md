@@ -223,6 +223,10 @@ Runtime health and provider status.
 | M18 | Budget Governor | Multi-tenant USD caps with graceful L3→L1 downshift |
 | M19 | Prompt Registry | GitOps versioning, canary A/B splits, 1-click rollback |
 | M20 | Live Eval Engine | Continuous quality scoring & golden dataset harvesting |
+| M21 | Shadow Engine | Zero-risk async A/B traffic mirroring & migration readiness |
+| M22 | Policy-as-Code | Hot-reloadable declarative governance rules |
+| M23 | HITL Approvals | Human sign-off queue (HTTP 202) for high-risk agent actions |
+| M24 | Trace Time-Machine | Counterfactual trace replay & PDF compliance certificates |
 
 ---
 
