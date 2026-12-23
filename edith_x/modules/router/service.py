@@ -65,7 +65,7 @@ class RouterService:
                 provider = "local_llm"
                 cost_est = 0.0
             else:
-                model = "nvidia_nim/meta/llama-3.1-8b-instruct"
+                model = self._settings.nvidia_model or "nvidia_nim/meta/llama-3.1-8b-instruct"
                 provider = "nvidia_nim"
                 cost_est = _MODEL_COSTS.get(model, 0.0001)
             log.info("routed_to_fast_tier", provider=provider, model=model, p_cheap=cheap_prob)
@@ -78,7 +78,7 @@ class RouterService:
                 layer="L1_local",
             )
         elif pareto_tier == "L2_compressed":
-            model = "nvidia_nim/meta/llama-3.1-70b-instruct"
+            model = self._settings.nvidia_model or "nvidia_nim/meta/llama-3.1-70b-instruct"
             log.info("routed_to_medium_tier", model=model, p_cheap=cheap_prob)
             return ModelSelection(
                 provider="nvidia_nim",
@@ -101,7 +101,7 @@ class RouterService:
                 model = "claude-3-5-sonnet-20241022"
             elif _is_valid_key(self._settings.nvidia_api_key):
                 provider = "nvidia_nim"
-                model = "nvidia_nim/meta/llama-3.1-70b-instruct"
+                model = self._settings.nvidia_model or "nvidia_nim/meta/llama-3.1-70b-instruct"
             else:
                 provider = "local_llm"
                 model = self._settings.local_model_list[0] if self._settings.local_model_list else "llama-3.2-3b-instruct"

@@ -405,7 +405,12 @@ async def chat_completions(
         sanitized_goal
     )
     goal = sanitized_goal
-    history = sanitized_messages[:-1] if len(sanitized_messages) > 1 else []
+    goal_index = next(
+        (i for i in range(len(sanitized_messages) - 1, -1, -1)
+         if sanitized_messages[i]["role"] == "user" and sanitized_messages[i]["content"]),
+        None,
+    )
+    history = [message for i, message in enumerate(sanitized_messages) if i != goal_index]
     taint_svc.record_user_intent(auth.org_id, auth.user_id, raw_goal, pii_detected=any_pii_detected, session_id=session_id)
 
     # Compile deterministic Intent Contract BEFORE any tool call / LLM dispatch
@@ -429,6 +434,10 @@ async def chat_completions(
 
     intent = await intent_svc.classify(sanitized_goal, auth)
     policy = await policy_svc.evaluate(intent, auth, query=sanitized_goal)
+    if any_pii_detected:
+        policy.pii_detected = True
+        policy.requires_local = True
+        policy.data_residency = "local"
 
     if policy.blocked:
         raise HTTPException(status_code=403, detail=policy.block_reason)
@@ -456,7 +465,10 @@ async def chat_completions(
         raise HTTPException(status_code=402, detail=budget_eval.reason)
 
     # OpenAI Function Calling Relay + Strict Tool-Call Argument Inspection
-    if request.tools and request.tool_choice != "none":
+    if request.tools and request.tool_choice != "none" and (
+        container.config().edith_env == "development"
+        or (not policy.requires_local and not budget_eval.downshift_to_local)
+    ):
         has_tool_response = any(m.role == "tool" for m in request.messages)
         if not has_tool_response:
             proposed_calls = await _obtain_candidate_tool_calls(request, sanitized_messages, goal)
@@ -516,18 +528,12 @@ async def chat_completions(
             tpl, prompt_version, prompt_stage = resolved
             history = [{"role": "system", "content": tpl}] + history
 
-    if request.stream:
-        return StreamingResponse(
-            _stream_response(sanitized_goal, auth, intent, policy, planner, history=history),
-            media_type="text/event-stream",
-        )
-
-    tool_msgs = [m for m in request.messages if m.role == "tool"]
+    tool_msgs = [m for m in sanitized_messages if m["role"] == "tool"]
     if tool_msgs:
         latest_tool = tool_msgs[-1]
-        synthesis_goal = f"Tool result for '{goal}': {latest_tool.content}. Please summarize cleanly."
+        synthesis_goal = f"Tool result for '{goal}': {latest_tool['content']}. Please summarize cleanly."
         state = await planner.run(synthesis_goal, auth, intent, policy, history)
-        raw_response = state.get("final_response") or f"Operation completed: {latest_tool.content}"
+        raw_response = state.get("final_response") or f"Operation completed: {latest_tool['content']}"
     else:
         state = await planner.run(sanitized_goal, auth, intent, policy, history)
         raw_response = state.get("final_response", "No response generated")
@@ -536,6 +542,7 @@ async def chat_completions(
 
     cost_usd = float(state.get("cost_usd", 0.0) or 0.0)
     budget_svc.record_spend(org_id=auth.org_id, user_id=auth.user_id, cost_usd=cost_usd)
+    _check_model_availability(state)
 
     layer_used = "L0_cache" if state.get("cache_hit") else state.get("model_selection", {}).get("layer", "L3_cloud")
     model_used = state.get("model_selection", {}).get("model", "edith-x-auto")
@@ -588,7 +595,7 @@ async def chat_completions(
 
     # Async Shadow Mode Mirroring (M21) — zero user latency penalty
     shadow_rule = container.shadow().should_mirror(auth.org_id, run_id, layer_used)
-    if shadow_rule and not state.get("cache_hit"):
+    if shadow_rule and not state.get("cache_hit") and not policy.requires_local and policy.data_residency == "any":
         asyncio.create_task(
             _execute_shadow_probe(
                 org_id=auth.org_id,
@@ -601,6 +608,9 @@ async def chat_completions(
                 shadow_rule=shadow_rule,
             )
         )
+
+    if request.stream:
+        return StreamingResponse(_stream_response(response_text, run_id, model_used), media_type="text/event-stream")
 
     return {
         "id": f"chatcmpl-{uuid.uuid4().hex[:8]}",
@@ -633,24 +643,26 @@ async def chat_completions(
     }
 
 
-async def _stream_response(goal, auth, intent, policy, planner, history: list[dict] | None = None) -> AsyncGenerator[str, None]:
-    import json
-    policy_svc = container.policy()
-    state = await planner.run(goal, auth, intent, policy, history=history)
-    raw_content = state.get("final_response", "")
-    # Output DLP & Redaction on stream content
-    content, _, _ = policy_svc.sanitize_payload(raw_content)
-    # Stream word by word for demo effect
-    words = content.split(" ")
-    for i, word in enumerate(words):
-        chunk = {
-            "id": f"chatcmpl-stream-{i}",
-            "object": "chat.completion.chunk",
-            "choices": [{"delta": {"content": word + (" " if i < len(words) - 1 else "")}, "index": 0}],
-        }
+def _check_model_availability(state: dict) -> None:
+    if (
+        container.config().edith_env != "development"
+        and state.get("upstream_completed") is False
+        and not state.get("cache_hit")
+        and not state.get("knowledge_chunks")
+    ):
+        raise HTTPException(status_code=503, detail="Model providers are currently unavailable.")
+
+
+async def _stream_response(content: str, run_id: str, model: str) -> AsyncGenerator[str, None]:
+    envelope = {
+        "id": f"chatcmpl-{run_id}",
+        "object": "chat.completion.chunk",
+        "created": int(time.time()),
+        "model": model,
+    }
+    for delta, finish_reason in (({"role": "assistant", "content": content}, None), ({}, "stop")):
+        chunk = {**envelope, "choices": [{"delta": delta, "index": 0, "finish_reason": finish_reason}]}
         yield f"data: {json.dumps(chunk)}\n\n"
-        import asyncio
-        await asyncio.sleep(0.01)
     yield "data: [DONE]\n\n"
 
 
@@ -677,10 +689,14 @@ async def run_goal(
     live_eval = container.live_eval()
 
     # Pre-execution PII & Secret Redaction (BUG-002)
-    sanitized_goal, _, _ = policy_svc.sanitize_payload(request.goal)
+    sanitized_goal, pii_detected, _ = policy_svc.sanitize_payload(request.goal)
 
     intent = await intent_svc.classify(sanitized_goal, auth)
     policy = await policy_svc.evaluate(intent, auth, query=sanitized_goal)
+    if pii_detected:
+        policy.pii_detected = True
+        policy.requires_local = True
+        policy.data_residency = "local"
 
     if policy.blocked:
         raise HTTPException(status_code=403, detail=policy.block_reason)
@@ -723,6 +739,7 @@ async def run_goal(
 
     cost_usd = float(state.get("cost_usd", 0.0) or 0.0)
     budget_svc.record_spend(org_id=auth.org_id, user_id=auth.user_id, cost_usd=cost_usd)
+    _check_model_availability(state)
 
     layer_used = "L0_cache" if state.get("cache_hit") else state.get("model_selection", {}).get("layer", "")
     model_used = state.get("model_selection", {}).get("model", "")
@@ -773,7 +790,7 @@ async def run_goal(
     })
 
     shadow_rule = container.shadow().should_mirror(auth.org_id, run_id, layer_used)
-    if shadow_rule and not state.get("cache_hit"):
+    if shadow_rule and not state.get("cache_hit") and not policy.requires_local and policy.data_residency == "any":
         asyncio.create_task(
             _execute_shadow_probe(
                 org_id=auth.org_id,
@@ -815,9 +832,9 @@ async def get_metrics(
     metrics = await obs.get_metrics(auth.org_id, window)
     return {
         **metrics.model_dump(),
-        "cumulative_savings_usd": obs.get_cumulative_savings(),
-        "cumulative_cost_usd": obs.get_cumulative_cost(),
-        "recent_events": [e.model_dump() for e in obs.get_recent_events(20)],
+        "cumulative_savings_usd": metrics.total_saved_usd,
+        "cumulative_cost_usd": metrics.total_cost_usd,
+        "recent_events": [e.model_dump() for e in obs.get_recent_events(20, org_id=auth.org_id)],
     }
 
 
@@ -1160,7 +1177,7 @@ async def get_live_roi(auth: AuthContext = Depends(get_auth)) -> dict:
     """Compare live EDITH-X TCO vs direct cloud & provider prompt-cached baselines."""
     from edith_x.modules.observability.roi import ROICalculator
     obs = container.observability()
-    events = [e for e in obs.get_recent_events(5000) if e.org_id == auth.org_id]
+    events = obs.get_recent_events(5000, org_id=auth.org_id)
     return ROICalculator.compute_live_roi(events)
 
 

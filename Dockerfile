@@ -16,13 +16,13 @@ COPY README.md .
 COPY edith_x/ edith_x/
 
 # Install dependencies
-RUN uv pip install --system -e ".[dev]"
+RUN uv pip install --system .
 
 # Expose ports
-EXPOSE 8000 8501
+EXPOSE 8000
 
 # Health check
 HEALTHCHECK --interval=30s --timeout=10s --start-period=30s \
     CMD curl -f http://localhost:${PORT:-8000}/edith/v1/health || exit 1
 
-CMD uvicorn edith_x.interfaces.rest.app:app --host 0.0.0.0 --port ${PORT:-8000}
+CMD exec uvicorn edith_x.interfaces.rest.app:app --host 0.0.0.0 --port ${PORT:-8000}

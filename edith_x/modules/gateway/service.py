@@ -51,15 +51,17 @@ class GatewayService:
             if validated:
                 return validated
 
-        # 2. Check explicit demo key only in non-production environments when allowed
-        is_prod = getattr(self._settings, "edith_env", "development") == "production"
-        allow_demo = getattr(self._settings, "allow_demo_key", True)
-        if not is_prod and allow_demo and api_key in ("demo-key", "demo-key-001"):
+        # 2. Check explicit development demo credentials only when enabled.
+        if (
+            self._settings.edith_env == "development"
+            and self._settings.allow_demo_key
+            and api_key in ("demo-key", "demo-key-001")
+        ):
             return _DEMO_AUTH
 
         # 3. Check static configured API key if defined
-        if getattr(self._settings, "api_key", None):
-            cfg_bytes = self._settings.api_key.encode("utf-8")
+        if self._settings.edith_admin_api_key:
+            cfg_bytes = self._settings.edith_admin_api_key.get_secret_value().encode("utf-8")
             cand_bytes = api_key.encode("utf-8")
             if hmac.compare_digest(cfg_bytes, cand_bytes):
                 return AuthContext(
@@ -67,7 +69,7 @@ class GatewayService:
                     org_id="default-org",
                     email="admin@edith-x.ai",
                     role="admin",
-                    api_key_id=api_key[:8] + "...",
+                    api_key_id="configured-admin",
                     tenant_plan="enterprise",
                 )
 

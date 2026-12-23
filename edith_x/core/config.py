@@ -4,6 +4,7 @@ from __future__ import annotations
 from functools import lru_cache
 from typing import Literal
 
+from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -22,6 +23,7 @@ class Settings(BaseSettings):
     edith_port: int = 8000
     edith_log_level: str = "INFO"
     allow_demo_key: bool = False
+    edith_admin_api_key: SecretStr | None = None
     llm_request_timeout_seconds: float = 30.0
 
     # LLM Providers
@@ -30,6 +32,7 @@ class Settings(BaseSettings):
     google_api_key: str = ""
     groq_api_key: str = ""
     nvidia_api_key: str = ""
+    nvidia_model: str = ""
 
     # Local Models (LM Studio)
     local_llm_host: str = "http://localhost:1234/v1"

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hmac
+from uuid import uuid4
 import structlog
 from edith_x.core.config import Settings
 from edith_x.core.interfaces import AuditEvent, AuthContext, Tenant, User
@@ -30,6 +31,7 @@ class IdentityService:
     ) -> None:
         """Register an API key with constant-time lookup metadata."""
         self._api_key_registry[api_key] = {
+            "user_id": f"key-user-{uuid4().hex}",
             "tenant_id": tenant_id,
             "role": role,
             "email": email or f"user@{tenant_id}.com",
@@ -51,15 +53,18 @@ class IdentityService:
 
         if matched_meta:
             return AuthContext(
-                user_id=f"user-{matched_meta['tenant_id'][:8]}",
+                user_id=matched_meta["user_id"],
                 org_id=matched_meta["tenant_id"],
                 email=matched_meta["email"],
                 role=matched_meta["role"],
-                api_key_id=candidate_key[:8] + "...",
+                api_key_id=matched_meta["user_id"],
                 tenant_plan=matched_meta["plan"],
             )
 
-        # Support structured enterprise keys: edx_live_<role>_<org_id> or edx_live_usr_<id>_<org_id>
+        if self._settings.edith_env != "development" or not self._settings.allow_demo_key:
+            return None
+
+        # Legacy fixture identities for explicitly enabled development demos.
         if candidate_key.startswith("edx_live_") or candidate_key.startswith("edx_test_"):
             parts = candidate_key.split("_")
             is_live = parts[1] == "live"

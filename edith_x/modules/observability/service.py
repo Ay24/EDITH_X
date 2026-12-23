@@ -68,8 +68,8 @@ class ObservabilityService:
             layer_distribution=dict(layer_dist),
         )
 
-    def get_recent_events(self, n: int = 50) -> list[PipelineEvent]:
-        events = list(self._events)
+    def get_recent_events(self, n: int = 50, org_id: str | None = None) -> list[PipelineEvent]:
+        events = [event for event in self._events if org_id is None or event.org_id == org_id]
         return events[-n:]
 
     def get_cumulative_savings(self) -> float:
@@ -99,7 +99,7 @@ class ObservabilityService:
             "# HELP edith_cost_usd_total Total compute cost incurred in USD",
             "# TYPE edith_cost_usd_total counter",
             f"edith_cost_usd_total {self._total_cost:.6f}",
-            "# HELP edith_cost_saved_usd_total Total cost saved vs frontier baseline in USD",
+            "# HELP edith_cost_saved_usd_total Priced upstream request cost avoided by cache hits in USD",
             "# TYPE edith_cost_saved_usd_total counter",
             f"edith_cost_saved_usd_total {self._total_saved:.6f}",
             "# HELP edith_latency_ms_avg Average request latency in milliseconds",

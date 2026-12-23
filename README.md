@@ -1,4 +1,4 @@
-# ⚡ EDITH-X — Enterprise AI Runtime
+# EDITH-X — Governed AI Gateway
 
 > **Enterprise Distributed Intelligence Token Handler — eXtended**
 > 
@@ -13,15 +13,13 @@
 
 ## What is EDITH-X?
 
-EDITH-X is **not a chatbot**. It is **not another LangChain wrapper**.
-
-EDITH-X is an **Enterprise AI Runtime** — every AI request inside your organization passes through EDITH-X before reaching any LLM. It optimizes for cost, latency, governance, security, and accuracy simultaneously.
+EDITH-X gives AI platform teams an OpenAI-compatible gateway for internal applications. It applies policy before inference and shows which requests reached a model, which were served from cache, and how much model API cost the cache avoided.
 
 ```
 Your App → EDITH-X → [L0 Cache | L1 Local | L2 Compressed | L3 Cloud] → Response
 ```
 
-**Typical cost reduction: 60-80%** vs direct cloud API calls.
+Start with repeatable, single-turn internal IT requests that carry no ticket or employee context. In the controlled replay, 15 of 20 requests reused a response and avoided another provider call. See the [enterprise pilot brief](docs/enterprise-pilot.md) for test conditions and rollout criteria.
 
 ---
 
@@ -47,10 +45,10 @@ Request → Gateway → Identity → Intent → Policy → Planner
 
 | Layer | Provider | Cost | When |
 |---|---|---|---|
-| 🟢 L0 | Near-Duplicate Cache (Exact + N-Gram) | $0.00 | Similarity ≥ 90% (tenant & user scoped) |
-| 🔵 L1 | Local Model (LM Studio / Ollama / vLLM) | ~$0.00 | Simple/private queries |
-| 🟡 L2 | Compressed Cloud (DSPy) | -40-60% tokens | Complex + policy allows |
-| 🔴 L3 | Full Cloud (GPT-4o/Claude) | Full price | Last resort |
+| L0 | Scoped response cache | No model API call | Exact replay in staging and production |
+| L1 | OpenAI-compatible local model | Local infrastructure cost | Local routing and residency policy |
+| L2 | Mid-tier provider and context compression | Provider usage | Eligible requests with configurable routing |
+| L3 | Frontier provider | Provider usage | Higher-complexity requests |
 
 ### Technology Stack
 
@@ -59,11 +57,10 @@ Request → Gateway → Identity → Intent → Policy → Planner
 | Agent Orchestration | LangGraph |
 | Model Abstraction | LiteLLM |
 | Vector DB | Qdrant |
-| Memory | Mem0 |
-| Retrieval | LlamaIndex + Haystack |
-| Prompt Optimization | DSPy |
-| Local Inference | Ollama + vLLM |
-| MCP Interface | FastMCP |
+| Memory | Optional Mem0 integration in development |
+| Retrieval | Qdrant-backed knowledge service |
+| Prompt Optimization | In-repo information-density compressor |
+| Local Inference | OpenAI-compatible endpoint, including Ollama, LM Studio, or vLLM |
 | REST API | FastAPI |
 | CLI | Typer |
 
@@ -80,14 +77,17 @@ cd edith-x
 
 # Copy and configure environment
 cp .env.example .env
-# Edit .env with your API keys (OpenAI, Anthropic, etc.)
-# Works without API keys using local Ollama models only
+# For a loopback demo, set ALLOW_DEMO_KEY=true.
+# For local inference, set LOCAL_MODELS=llama3.2:3b and LOCAL_DEFAULT_MODEL=llama3.2:3b.
+# For cloud inference, configure a supported provider and model.
 
 # Start everything
 docker compose up -d
+# For local inference, download the model into the Ollama service.
+docker compose exec ollama ollama pull llama3.2:3b
 
 # API: http://localhost:8000
-# Dashboard: http://localhost:8501
+# Dashboard: http://localhost:8000/dashboard
 # Docs: http://localhost:8000/docs
 ```
 
@@ -106,8 +106,7 @@ docker compose up qdrant redis -d
 # Start API server
 edith serve
 
-# Start demo dashboard (new terminal)
-edith demo
+# Open http://localhost:8000/dashboard
 ```
 
 ---

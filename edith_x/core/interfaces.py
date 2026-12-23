@@ -91,6 +91,7 @@ class Context(BaseModel):
     token_count: int = 0
     token_budget: int = 8000
     compressed: bool = False
+    data_residency: Literal["local", "eu", "us", "any"] = "any"
 
 
 class ModelSelection(BaseModel):
@@ -121,6 +122,8 @@ class ExecutionResult(BaseModel):
     tool_calls: list[ToolCall] = Field(default_factory=list)
     tool_results: list[ToolResult] = Field(default_factory=list)
     model_used: str = ""
+    provider_used: str = ""
+    upstream_completed: bool = True
     tokens_input: int = 0
     tokens_output: int = 0
     cost_usd: float = 0.0
@@ -214,6 +217,7 @@ class AgentState(TypedDict):
     goal: str
     run_id: str
     user_id: str
+    user_role: str
     org_id: str
     intent: dict[str, Any]
     policy: dict[str, Any]
@@ -227,6 +231,7 @@ class AgentState(TypedDict):
     final_response: str
     iteration_count: int
     cache_hit: bool
+    upstream_completed: bool
     cost_usd: float
     cost_saved_usd: float
     tokens_input: int

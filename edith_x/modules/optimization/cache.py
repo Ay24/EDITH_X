@@ -180,11 +180,13 @@ class SemanticCache:
         max_entries: int = 10000,
         default_ttl_seconds: float = 86400.0,  # 24 hours
         l2_backend: L2DistributedStore | None = None,
+        exact_only: bool = False,
     ) -> None:
         self.similarity_threshold = similarity_threshold
         self.max_entries = max_entries
         self.default_ttl = default_ttl_seconds
         self._l2_backend = l2_backend
+        self._exact_only = exact_only
 
         # L1 LRU storage: normalized_hash -> CacheEntry
         self._exact_cache: OrderedDict[str, CacheEntry] = OrderedDict()
@@ -257,6 +259,9 @@ class SemanticCache:
                         saved_cost_usd=l2_entry.cost_saved,
                         similarity=1.0,
                     )
+
+        if self._exact_only:
+            return CacheResult(hit=False)
 
         # 2. Semantic Similarity Path with Inverted Index Candidate Pruning
         q_tokens = _tokenize(query)

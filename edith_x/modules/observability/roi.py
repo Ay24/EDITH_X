@@ -32,7 +32,9 @@ class ROICalculator:
                 "savings_pct_vs_gpt4o": 0.0,
                 "cache_deflection_pct": 0.0,
                 "local_offload_pct": 0.0,
-                "projected_annual_savings_usd": 0.0,
+                "projected_annual_savings_usd": None,
+                "estimated_cache_savings_usd": 0.0,
+                "reference_pricing_scope": "Recorded provider usage",
             }
 
         edith_spend = sum(e.cost_usd for e in events)
@@ -43,8 +45,8 @@ class ROICalculator:
         cache_hits = 0
         local_hits = 0
         for e in events:
-            in_tok = max(e.tokens_input, 200)
-            out_tok = max(e.tokens_output, 120)
+            in_tok = e.tokens_input
+            out_tok = e.tokens_output
             req_gpt4o = (in_tok / 1_000_000) * _GPT4O_INPUT_PER_1M + (out_tok / 1_000_000) * _GPT4O_OUTPUT_PER_1M
             # Provider native prompt caching discounts repeated input prefix ~50%
             req_gpt4o_cached = (in_tok / 1_000_000) * (_GPT4O_INPUT_PER_1M * 0.5) + (out_tok / 1_000_000) * _GPT4O_OUTPUT_PER_1M
@@ -59,7 +61,7 @@ class ROICalculator:
             elif e.layer == "L1_local":
                 local_hits += 1
 
-        saved_vs_gpt4o = max(0.0, gpt4o_direct - edith_spend)
+        saved_vs_gpt4o = gpt4o_direct - edith_spend
         savings_pct = (saved_vs_gpt4o / gpt4o_direct * 100.0) if gpt4o_direct > 0 else 0.0
 
         return {
@@ -72,7 +74,9 @@ class ROICalculator:
             "savings_pct_vs_gpt4o": round(savings_pct, 2),
             "cache_deflection_pct": round((cache_hits / total_req) * 100.0, 2),
             "local_offload_pct": round((local_hits / total_req) * 100.0, 2),
-            "projected_annual_savings_usd": round(saved_vs_gpt4o * 365.0, 2),
+            "projected_annual_savings_usd": None,
+            "estimated_cache_savings_usd": round(sum(e.cost_saved_usd for e in events), 6),
+            "reference_pricing_scope": "Recorded provider usage",
         }
 
     @staticmethod

@@ -643,61 +643,52 @@
         <div class="card">
           <div class="card-label">TOTAL REQUESTS PROCESSED</div>
           <div class="card-value mono" id="kpi-total-requests">0</div>
-          <div class="card-delta"><span style="color: var(--emerald);">● Live</span> 100% SLA Guarantee</div>
+          <div class="card-delta">Recent tenant activity</div>
         </div>
         <div class="card">
-          <div class="card-label">TOKEN REDUCTION EFFICIENCY</div>
-          <div class="card-value emerald mono" id="kpi-token-reduction">68.4%</div>
-          <div class="card-delta"><span style="color: var(--emerald);">↑</span> Compression + L0 Cache Hits</div>
+          <div class="card-label">REQUESTS SERVED FROM CACHE</div>
+          <div class="card-value emerald mono" id="kpi-cached-requests">0</div>
+          <div class="card-delta">Responses served without a model call</div>
         </div>
         <div class="card">
-          <div class="card-label">GROSS DOLLARS SAVED</div>
+          <div class="card-label">ESTIMATED CLOUD COST AVOIDED</div>
           <div class="card-value emerald mono" id="kpi-gross-savings">$0.0000</div>
-          <div class="card-delta">Audited vs. Raw Frontier API pricing</div>
+          <div class="card-delta">Based on the original request's priced usage</div>
         </div>
         <div class="card">
           <div class="card-label">NET CLOUD SPEND</div>
           <div class="card-value cyan mono" id="kpi-net-spend">$0.0000</div>
-          <div class="card-delta">Actual API bill incurred</div>
+          <div class="card-delta">Estimated from priced provider usage</div>
         </div>
         <div class="card">
           <div class="card-label">L0 CACHE HIT RATE</div>
           <div class="card-value amber mono" id="kpi-cache-rate">0.0%</div>
-          <div class="card-delta">Sub-0.1ms Zero-Dollar Inference</div>
+          <div class="card-delta">Share of recent requests served from cache</div>
         </div>
       </div>
 
       <div class="ledger-grid">
         <div class="card">
           <div class="card-label">CUMULATIVE INFERENCE SPEND COMPARISON</div>
-          <p style="font-size: 0.85rem; color: var(--text-muted); margin-bottom: 12px;">Comparative cost to process identical workloads across major configurations:</p>
+          <p style="font-size: 0.85rem; color: var(--text-muted); margin-bottom: 12px;">Estimated model API cost for the same traffic with and without response caching.</p>
           
           <div class="comparison-bar-container">
             <div class="bar-row">
               <div class="bar-labels">
-                <span>EDITH-X Hybrid Runtime (L0 Cache + L1 Local + L2 Compress + L3)</span>
+                <span>With EDITH-X response caching</span>
                 <span class="mono" style="color: var(--emerald);" id="comp-edith-val">$0.0000</span>
               </div>
               <div class="bar-track">
-                <div id="comp-edith-bar" class="bar-fill" style="width: 25%; background: var(--emerald);"></div>
+                <div id="comp-edith-bar" class="bar-fill" style="width: 0; background: var(--emerald);"></div>
               </div>
             </div>
             <div class="bar-row">
               <div class="bar-labels">
-                <span style="color: var(--text-muted);">Raw OpenAI GPT-4o Direct</span>
-                <span class="mono" style="color: var(--text-muted);" id="comp-gpt-val">$0.0000</span>
+                <span style="color: var(--text-muted);">Without response caching</span>
+                <span class="mono" style="color: var(--text-muted);" id="comp-uncached-val">$0.0000</span>
               </div>
               <div class="bar-track">
-                <div id="comp-gpt-bar" class="bar-fill" style="width: 85%; background: var(--blue);"></div>
-              </div>
-            </div>
-            <div class="bar-row">
-              <div class="bar-labels">
-                <span style="color: var(--text-muted);">Raw Anthropic Claude 3.5 Sonnet Direct</span>
-                <span class="mono" style="color: var(--text-muted);" id="comp-claude-val">$0.0000</span>
-              </div>
-              <div class="bar-track">
-                <div id="comp-claude-bar" class="bar-fill" style="width: 100%; background: var(--purple);"></div>
+                <div id="comp-uncached-bar" class="bar-fill" style="width: 0; background: var(--blue);"></div>
               </div>
             </div>
           </div>
@@ -1177,6 +1168,7 @@
         const cacheHitRate = data.cache_hit_rate ? (data.cache_hit_rate * 100).toFixed(1) + '%' : '0.0%';
 
         document.getElementById('kpi-total-requests').innerText = total;
+        document.getElementById('kpi-cached-requests').innerText = data.layer_distribution?.L0_cache ?? 0;
         document.getElementById('kpi-gross-savings').innerText = '$' + saved.toFixed(4);
         document.getElementById('kpi-net-spend').innerText = '$' + spend.toFixed(4);
         document.getElementById('kpi-cache-rate').innerText = cacheHitRate;
@@ -1195,11 +1187,11 @@
         document.getElementById('layer-l3-stat').innerText = `${l3} (${Math.round(l3/lTotal*100)}%)`;
 
         // Comparative spend bars
-        const gpt4oHypothetical = spend + (saved * 1.6);
-        const claudeHypothetical = spend + (saved * 1.8);
+        const uncachedSpend = spend + saved;
         document.getElementById('comp-edith-val').innerText = '$' + spend.toFixed(4);
-        document.getElementById('comp-gpt-val').innerText = '$' + gpt4oHypothetical.toFixed(4);
-        document.getElementById('comp-claude-val').innerText = '$' + claudeHypothetical.toFixed(4);
+        document.getElementById('comp-uncached-val').innerText = '$' + uncachedSpend.toFixed(4);
+        document.getElementById('comp-edith-bar').style.width = uncachedSpend ? `${spend / uncachedSpend * 100}%` : '0%';
+        document.getElementById('comp-uncached-bar').style.width = uncachedSpend ? '100%' : '0%';
 
         // Update table if recent_events present
         if (data.recent_events && data.recent_events.length > 0) {

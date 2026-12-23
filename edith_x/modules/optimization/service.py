@@ -16,9 +16,10 @@ class OptimizationService:
     def __init__(self, settings: Settings) -> None:
         self._settings = settings
         self._cache = SemanticCache(
-            similarity_threshold=0.90,
+            similarity_threshold=settings.cache_similarity_threshold,
             max_entries=10000,
-            default_ttl_seconds=86400.0,
+            default_ttl_seconds=settings.cache_ttl_seconds,
+            exact_only=settings.edith_env != "development",
         )
         self._compressor = InformationDensityCompressor()
         self._initialized = True
@@ -53,7 +54,6 @@ class OptimizationService:
                 saved_usd=result.saved_cost_usd,
                 org_id=org_id,
                 user_role=user_role,
-                query=query[:60],
             )
         return result
 
@@ -67,17 +67,18 @@ class OptimizationService:
         user_id: str | None = None,
         doc_ids: list[str] | None = None,
         tags: list[str] | None = None,
+        avoided_cost_usd: float | None = None,
     ) -> None:
         """Store query and response in L0 cache with cost savings estimation, RBAC and tenant isolation."""
-        in_tokens = await self.estimate_tokens(query)
-        out_tokens = await self.estimate_tokens(response)
-        # GPT-4o baseline: $2.50 / 1M in, $10.00 / 1M out
-        baseline_cost = (in_tokens * 2.50 / 1_000_000) + (out_tokens * 10.00 / 1_000_000)
+        if avoided_cost_usd is None:
+            in_tokens = await self.estimate_tokens(query)
+            out_tokens = await self.estimate_tokens(response)
+            avoided_cost_usd = (in_tokens * 2.50 + out_tokens * 10.00) / 1_000_000
 
         await self._cache.set(
             query=query,
             response=response,
-            cost_saved=baseline_cost,
+            cost_saved=avoided_cost_usd,
             org_id=org_id,
             user_role=user_role,
             acl_scope=acl_scope,
@@ -85,7 +86,7 @@ class OptimizationService:
             doc_ids=doc_ids,
             tags=tags,
         )
-        log.info("cache_stored", query=query[:60], org_id=org_id, user_role=user_role, saved_usd=baseline_cost)
+        log.info("cache_stored", org_id=org_id, user_role=user_role, saved_usd=avoided_cost_usd)
 
     def invalidate_by_document(self, doc_id: str) -> int:
         """Purge all cache entries associated with a specific document ID."""

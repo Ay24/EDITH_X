@@ -4,11 +4,8 @@ services:
       context: .
       dockerfile: Dockerfile
     ports:
-      - "8000:8000"
-      - "8501:8501"
+      - "127.0.0.1:8000:8000"
     environment:
-      - EDITH_ENV=development
-      - DEMO_MODE=true
       - QDRANT_HOST=qdrant
       - QDRANT_PORT=6333
       - POSTGRES_HOST=postgres
@@ -18,39 +15,32 @@ services:
       - POSTGRES_PASSWORD=edith_dev_pass
       - REDIS_HOST=redis
       - REDIS_PORT=6379
-      - OLLAMA_HOST=http://ollama:11434
+      - LOCAL_LLM_HOST=http://ollama:11434/v1
     env_file:
       - .env
     depends_on:
       qdrant:
-        condition: service_healthy
+        condition: service_started
       redis:
         condition: service_healthy
     restart: unless-stopped
     volumes:
-      - .:/app
-    command: >
-      bash -c "uvicorn edith_x.interfaces.rest.app:app --host 0.0.0.0 --port 8000 &
-               streamlit run edith_x/demo/ui.py --server.port 8501 --server.headless true"
+      - edith_storage:/app/storage
+      - edith_artifacts:/app/artifacts
 
   qdrant:
     image: qdrant/qdrant:latest
     ports:
-      - "6333:6333"
-      - "6334:6334"
+      - "127.0.0.1:6333:6333"
+      - "127.0.0.1:6334:6334"
     volumes:
       - qdrant_data:/qdrant/storage
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:6333/healthz"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
     restart: unless-stopped
 
   postgres:
     image: postgres:16-alpine
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     environment:
       POSTGRES_DB: edith_x
       POSTGRES_USER: edith
@@ -62,7 +52,7 @@ services:
   redis:
     image: redis:7-alpine
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
     volumes:
       - redis_data:/data
     healthcheck:
@@ -75,7 +65,7 @@ services:
   ollama:
     image: ollama/ollama:latest
     ports:
-      - "11434:11434"
+      - "127.0.0.1:11434:11434"
     volumes:
       - ollama_models:/root/.ollama
     restart: unless-stopped
@@ -90,12 +80,14 @@ services:
   prometheus:
     image: prom/prometheus:latest
     ports:
-      - "9090:9090"
+      - "127.0.0.1:9090:9090"
     volumes:
       - ./deploy/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml
     restart: unless-stopped
 
 volumes:
+  edith_storage:
+  edith_artifacts:
   qdrant_data:
   pg_data:
   redis_data:

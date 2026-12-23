@@ -1,6 +1,8 @@
 """M5 — Planner: LangGraph-based autonomous agent execution graph."""
 from __future__ import annotations
 
+import hashlib
+import json
 import time
 import uuid
 from typing import Any
@@ -62,7 +64,10 @@ class PlannerService:
 
         # Parallel: knowledge + memory (both non-blocking) with strict tenant isolation
         chunks = await self._knowledge.retrieve(goal, sources=[], top_k=5, org_id=org_id)
-        memories = await self._memory.get(user_id, goal, top_k=3)
+        memories = (
+            await self._memory.get(user_id, goal, top_k=3)
+            if self._settings.edith_env == "development" else []
+        )
 
         # Convert memories to chunks
         memory_chunks = [
@@ -108,6 +113,8 @@ class PlannerService:
                 history.append({"role": role, "content": m.content})
 
         ctx = await self._context.build(goal, chunks, history, token_budget=6000)
+        policy = PolicyDecision(**state["policy"])
+        ctx.data_residency = "local" if policy.requires_local else policy.data_residency
         if ctx.token_count > 1500 and ctx.chunks:
             for ch in ctx.chunks:
                 if len(ch.content.split()) > 120:
@@ -118,26 +125,38 @@ class PlannerService:
         state["context"] = ctx.model_dump()
         return state
 
+    def _cache_query(self, state: AgentState) -> str | None:
+        context = state["context"]
+        if state["policy"].get("pii_detected"):
+            return None
+        if self._settings.edith_env == "development":
+            if context.get("history"):
+                return None
+            return state["goal"]
+        if context.get("history") or context.get("chunks"):
+            return None
+        payload = json.dumps(
+            [state["goal"], state["user_role"], state["policy"]],
+            sort_keys=True,
+            ensure_ascii=False,
+        )
+        return "request-v1:" + hashlib.sha256(payload.encode()).hexdigest()
+
     async def _node_optimize(self, state: AgentState) -> AgentState:
         """Check semantic cache first with tenant and RBAC role isolation."""
-        goal = state["goal"]
-        auth = state.get("auth")
-        org_id = getattr(auth, "org_id", None) or state.get("org_id", "default")
-        user_role = getattr(auth, "role", None) or state.get("user_role", "default")
-        user_id = getattr(auth, "user_id", None) or state.get("user_id", None)
-        sys_msgs = [m.content for m in state.get("messages", [])[:-1] if getattr(m, "type", "") == "system"]
-        cache_query = f"[SYS:{'|'.join(sys_msgs)[:200]}] {goal}" if sys_msgs else goal
+        cache_query = self._cache_query(state)
+        if cache_query is None:
+            return state
         cache = await self._optimization.check_cache(
             cache_query,
-            org_id=org_id,
-            user_role=user_role,
-            user_id=user_id,
+            org_id=state["org_id"],
+            user_role=state["user_role"],
+            user_id=state["user_id"],
         )
         if cache and cache.hit:
             state["final_response"] = cache.response
             state["cache_hit"] = True
             state["cost_saved_usd"] = cache.saved_cost_usd
-            log.info("cache_hit_in_planner", goal=goal[:50], org_id=org_id, user_role=user_role)
         else:
             state["cache_hit"] = False
         return state
@@ -159,9 +178,18 @@ class PlannerService:
         selection = ModelSelection(**state["model_selection"])
         result = await self._execution.execute(ctx, selection)
         state["final_response"] = result.response
-        state["tokens_input"] = result.tokens_input
-        state["tokens_output"] = result.tokens_output
-        state["cost_usd"] = result.cost_usd
+        state["tokens_input"] += result.tokens_input
+        state["tokens_output"] += result.tokens_output
+        state["cost_usd"] += result.cost_usd
+        state["upstream_completed"] = result.upstream_completed
+        if result.model_used:
+            state["model_selection"]["model"] = result.model_used
+        if result.provider_used and result.provider_used != selection.provider:
+            state["model_selection"]["provider"] = result.provider_used
+            if result.provider_used in ("local_llm", "ollama", "vllm", "mesh"):
+                state["model_selection"]["layer"] = "L1_local"
+            elif selection.layer == "L1_local":
+                state["model_selection"]["layer"] = "L3_cloud"
         state["latency_ms"] = result.latency_ms
         return state
 
@@ -201,26 +229,22 @@ class PlannerService:
     async def _node_finalize(self, state: AgentState) -> AgentState:
         """Store cache and memory, record observability."""
         # Store in cache with tenant, role and document tracking isolation
-        if not state.get("cache_hit") and state.get("final_response"):
-            auth = state.get("auth")
-            org_id = getattr(auth, "org_id", None) or state.get("org_id", "default")
-            user_role = getattr(auth, "role", None) or state.get("user_role", "default")
-            user_id = getattr(auth, "user_id", None) or state.get("user_id", None)
+        cache_query = self._cache_query(state)
+        if cache_query and not state["cache_hit"] and state["upstream_completed"] and state.get("final_response"):
             doc_ids = [c["id"] for c in state.get("knowledge_chunks", []) if isinstance(c, dict) and "id" in c]
-            sys_msgs = [m.content for m in state.get("messages", [])[:-1] if getattr(m, "type", "") == "system"]
-            cache_query = f"[SYS:{'|'.join(sys_msgs)[:200]}] {state['goal']}" if sys_msgs else state["goal"]
             await self._optimization.store_cache(
                 cache_query,
                 state["final_response"],
-                org_id=org_id,
-                user_role=user_role,
-                acl_scope="user_private" if user_id else "role_restricted",
-                user_id=user_id,
+                org_id=state["org_id"],
+                user_role=state["user_role"],
+                acl_scope="user_private",
+                user_id=state["user_id"],
                 doc_ids=doc_ids,
+                avoided_cost_usd=state["cost_usd"],
             )
 
         # Store in memory
-        if state.get("final_response"):
+        if self._settings.edith_env == "development" and state["upstream_completed"] and state.get("final_response"):
             await self._memory.store(
                 state["user_id"],
                 f"Q: {state['goal']}\nA: {state['final_response'][:200]}",
@@ -296,7 +320,11 @@ class PlannerService:
             "route": "route",
         })
         graph.add_edge("route", "execute")
-        graph.add_edge("execute", "verify")
+        graph.add_conditional_edges(
+            "execute",
+            lambda state: "verify" if state["upstream_completed"] else "finalize",
+            {"verify": "verify", "finalize": "finalize"},
+        )
         graph.add_edge("verify", "reflect")
         graph.add_conditional_edges("reflect", self._route_after_reflect, {
             "retrieve": "retrieve",
@@ -334,6 +362,7 @@ class PlannerService:
             "goal": goal,
             "run_id": run_id,
             "user_id": auth.user_id,
+            "user_role": auth.role,
             "org_id": auth.org_id,
             "intent": intent.model_dump(),
             "policy": policy.model_dump(),
@@ -347,6 +376,7 @@ class PlannerService:
             "final_response": "",
             "iteration_count": 0,
             "cache_hit": False,
+            "upstream_completed": False,
             "cost_usd": 0.0,
             "cost_saved_usd": 0.0,
             "tokens_input": 0,

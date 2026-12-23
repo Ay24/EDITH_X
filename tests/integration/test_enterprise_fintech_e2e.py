@@ -155,12 +155,12 @@ async def test_level4_pareto_complexity_routing():
 # ══════════════════════════════════════════════════════════════════════════════
 @pytest.mark.asyncio
 async def test_level5_dual_l0_cache_performance():
-    """Verify exact and semantic cache hits produce sub-millisecond response with $0.00 cost."""
+    """A cached local completion avoids another call and carries no cloud savings."""
     mock_resp = AsyncMock()
     mock_resp.choices = [AsyncMock(message=AsyncMock(content="Regulation E permits 60 days to report disputed charges."))]
     mock_resp.usage = AsyncMock(prompt_tokens=22, completion_tokens=14)
 
-    with patch("litellm.acompletion", return_value=mock_resp):
+    with patch("litellm.acompletion", return_value=mock_resp) as upstream:
         query_v1 = "Under Regulation E what is the timeframe allowed to dispute unauthorized debit card charges?"
 
         # Initial invocation -> Cache Miss -> Compute -> Stores in Cache
@@ -174,7 +174,7 @@ async def test_level5_dual_l0_cache_performance():
         assert d1["cache_hit"] is False
         assert "Regulation E permits" in d1["response"]
 
-        # Semantically similar rephrasing
+        # Repeat the same query.
         query_v2 = "Under Regulation E what is the timeframe allowed to dispute unauthorized debit card charges?"
         run2 = client.post(
             "/edith/v1/run",
@@ -186,7 +186,8 @@ async def test_level5_dual_l0_cache_performance():
         assert d2["cache_hit"] is True
         assert d2["layer"] == "L0_cache"
         assert d2["cost_usd"] == 0.0
-        assert d2["cost_saved_usd"] > 0.0
+        assert d2["cost_saved_usd"] == 0.0
+        assert upstream.await_count == 1
 
 
 # ══════════════════════════════════════════════════════════════════════════════

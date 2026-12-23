@@ -38,6 +38,16 @@ def _is_valid_key(key: str | None) -> bool:
 
 
 class ExecutionService:
+    @staticmethod
+    def _usage_cost(response, provider: str) -> float:
+        if provider in ("local_llm", "ollama", "vllm"):
+            return 0.0
+        try:
+            return max(0.0, litellm.completion_cost(completion_response=response))
+        except Exception:
+            log.warning("provider_usage_pricing_unavailable", provider=provider)
+            return 0.0
+
     def __init__(self, settings: Settings) -> None:
         self._settings = settings
         self._circuit_breakers: dict[str, CircuitBreaker] = {}
@@ -105,7 +115,7 @@ class ExecutionService:
             kwargs["api_base"] = _base if _base.endswith("/v1") else f"{_base}/v1"
             kwargs["api_key"] = "lm-studio"
         elif provider in ("nvidia", "nvidia_nim"):
-            actual_model = model_name.replace("nvidia_nim/", "").replace("nvidia/", "")
+            actual_model = model_name.removeprefix("nvidia_nim/")
             kwargs["model"] = f"openai/{actual_model}"
             kwargs["api_base"] = "https://integrate.api.nvidia.com/v1"
             if _is_valid_key(self._settings.nvidia_api_key):
@@ -152,7 +162,8 @@ class ExecutionService:
             if _is_valid_key(self._settings.anthropic_api_key) and primary_provider != "anthropic":
                 candidates.append(("anthropic", "claude-3-haiku-20240307"))
             if _is_valid_key(self._settings.nvidia_api_key) and primary_provider not in ("nvidia", "nvidia_nim"):
-                candidates.append(("nvidia_nim", "meta/llama-3.1-70b-instruct"))
+                model = self._settings.nvidia_model or "meta/llama-3.1-70b-instruct"
+                candidates.append(("nvidia_nim", model))
 
         # 2. Local Fallback (Ollama / LM Studio)
         if self._settings.local_model_list:
@@ -204,9 +215,10 @@ class ExecutionService:
                     run_id=run_id,
                     response=content,
                     model_used=selection.model,
+                    provider_used=selection.provider,
                     tokens_input=tokens_in,
                     tokens_output=tokens_out,
-                    cost_usd=selection.estimated_cost_usd,
+                    cost_usd=self._usage_cost(response, selection.provider),
                     latency_ms=elapsed_ms,
                     failover_active=False,
                 )
@@ -260,9 +272,10 @@ class ExecutionService:
                     run_id=run_id,
                     response=fb_content,
                     model_used=fb_model,
+                    provider_used=fb_provider,
                     tokens_input=fb_tokens_in,
                     tokens_output=fb_tokens_out,
-                    cost_usd=0.0 if fb_provider == "local_llm" else 0.0005,
+                    cost_usd=self._usage_cost(fb_response, fb_provider),
                     latency_ms=elapsed_ms,
                     failover_active=True,
                     failover_reason=err_msg,
@@ -287,7 +300,7 @@ class ExecutionService:
                 f"Based on the enterprise knowledge repository:\n\n{top_content}\n\n"
                 f"Grounding Note: Retrieved via EDITH-X hybrid vector collection ({context.chunks[0].source})."
             )
-        elif self._settings.demo_mode:
+        elif self._settings.edith_env == "development" and self._settings.demo_mode:
             # Offline demo mode fallback for zero-cloud testing
             autonomous_response = (
                 f"[EDITH-X Demo Mode] Processed query: '{context.query[:80]}'. "
@@ -295,17 +308,14 @@ class ExecutionService:
             )
         else:
             # Clean production failover response with diagnostic telemetry
-            autonomous_response = (
-                f"EDITH-X Gateway Notice: All configured AI model providers (primary '{selection.provider}' and fallbacks) "
-                f"are currently unavailable or offline. Last error: {err_msg or 'Circuit breaker open or providers unconfigured'}."
-            )
+            autonomous_response = "EDITH-X Gateway Notice: Model providers are currently unavailable."
 
         return ExecutionResult(
             run_id=run_id,
             response=autonomous_response,
             model_used="edith-x-mesh-local",
-            tokens_input=len(context.query.split()),
-            tokens_output=len(autonomous_response.split()),
+            provider_used="mesh",
+            upstream_completed=False,
             cost_usd=0.0,
             latency_ms=elapsed_ms,
             failover_active=True,
