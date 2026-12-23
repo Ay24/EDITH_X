@@ -146,7 +146,13 @@ class EnterpriseToolRegistry:
             return False, f"RBAC denied: role '{role}' cannot invoke privileged tool '{tool_name}'"
         return True, ""
 
-    async def execute_tool(self, call: ToolCall, caller_role: str = "admin") -> ToolResult:
+    async def execute_tool(
+        self,
+        call: ToolCall,
+        caller_role: str = "admin",
+        org_id: str = "default",
+        key_broker: Any | None = None,
+    ) -> ToolResult:
         """Execute a tool call safely, handling async or sync functions with argument binding."""
         if call.tool not in self._tools:
             available = self.list_tools()
@@ -170,7 +176,9 @@ class EnterpriseToolRegistry:
 
         handler = self._tools[call.tool]
         try:
-            args = call.args or {}
+            args = dict(call.args or {})
+            if key_broker is not None:
+                args, _ = key_broker.inject_tool_args(org_id=org_id, args=args, caller_role=caller_role)
             if inspect.iscoroutinefunction(handler):
                 result = await handler(**args)
             else:

@@ -101,7 +101,8 @@ class ExecutionService:
         if provider == "local_llm":
             clean_name = model_name.replace("openai/", "")
             kwargs["model"] = f"openai/{clean_name}"
-            kwargs["api_base"] = self._settings.local_llm_host
+            _base = (self._settings.local_llm_host or "http://127.0.0.1:1234/v1").rstrip("/")
+            kwargs["api_base"] = _base if _base.endswith("/v1") else f"{_base}/v1"
             kwargs["api_key"] = "lm-studio"
         elif provider in ("nvidia", "nvidia_nim"):
             actual_model = model_name.replace("nvidia_nim/", "").replace("nvidia/", "")

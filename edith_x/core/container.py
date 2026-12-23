@@ -9,9 +9,15 @@ from edith_x.modules.execution.service import ExecutionService
 from edith_x.modules.gateway.approvals import ApprovalQueue
 from edith_x.modules.gateway.broker import KeyBroker
 from edith_x.modules.gateway.budget import BudgetGovernor
+from edith_x.modules.observability.investigator import BlastRadiusInvestigator
+from edith_x.modules.policy.causal import CausalFirewall
+from edith_x.modules.policy.contract import IntentContractEngine
+from edith_x.modules.policy.quarantine import QuarantinedReader
 from edith_x.modules.policy.rules import PolicyRuleEngine
 from edith_x.modules.policy.taint import TaintTracker
 from edith_x.modules.verification.drill import AttackDrillRunner
+from edith_x.modules.verification.twin import SandboxDigitalTwin
+from edith_x.modules.verification.vaccine import RedTeamEvolver, VaccineLoop
 from edith_x.modules.observability.traces import TraceRecorder
 from edith_x.modules.router.shadow import ShadowEngine
 from edith_x.modules.gateway.service import GatewayService
@@ -52,13 +58,32 @@ class Container(containers.DeclarativeContainer):
 
     budget: providers.Singleton[BudgetGovernor] = providers.Singleton(BudgetGovernor)
     approvals: providers.Singleton[ApprovalQueue] = providers.Singleton(ApprovalQueue)
-    key_broker: providers.Singleton[KeyBroker] = providers.Singleton(KeyBroker)
+    key_broker: providers.Singleton[KeyBroker] = providers.Singleton(
+        KeyBroker, master_secret=config.provided.edith_secret_key
+    )
     policy_rules: providers.Singleton[PolicyRuleEngine] = providers.Singleton(PolicyRuleEngine)
     taint: providers.Singleton[TaintTracker] = providers.Singleton(TaintTracker)
-    attack_drill: providers.Singleton[AttackDrillRunner] = providers.Singleton(AttackDrillRunner)
+    causal: providers.Singleton[CausalFirewall] = providers.Singleton(CausalFirewall)
+    contracts: providers.Singleton[IntentContractEngine] = providers.Singleton(IntentContractEngine)
+    quarantine: providers.Singleton[QuarantinedReader] = providers.Singleton(QuarantinedReader)
+    traces: providers.Singleton[TraceRecorder] = providers.Singleton(TraceRecorder)
+    twin: providers.Singleton[SandboxDigitalTwin] = providers.Singleton(
+        SandboxDigitalTwin,
+        taint_tracker=taint,
+        contract_engine=contracts,
+        causal_firewall=causal,
+        quarantine_reader=quarantine,
+    )
+    redteam: providers.Singleton[RedTeamEvolver] = providers.Singleton(RedTeamEvolver, twin=twin)
+    vaccine: providers.Singleton[VaccineLoop] = providers.Singleton(
+        VaccineLoop, policy_rules=policy_rules, traces=traces
+    )
+    investigator: providers.Singleton[BlastRadiusInvestigator] = providers.Singleton(BlastRadiusInvestigator)
+    attack_drill: providers.Singleton[AttackDrillRunner] = providers.Singleton(
+        AttackDrillRunner, twin=twin, redteam=redteam
+    )
     prompt_registry: providers.Singleton[PromptRegistry] = providers.Singleton(PromptRegistry)
     shadow: providers.Singleton[ShadowEngine] = providers.Singleton(ShadowEngine)
-    traces: providers.Singleton[TraceRecorder] = providers.Singleton(TraceRecorder)
     live_eval: providers.Singleton[LiveEvalEngine] = providers.Singleton(LiveEvalEngine)
 
     intent: providers.Singleton[IntentService] = providers.Singleton(
