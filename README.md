@@ -216,7 +216,13 @@ Runtime health and provider status.
 | M11 | Verification | Confidence scoring, grounding |
 | M12 | Reflection | Iterative quality improvement |
 | M13 | Memory | Per-user/team/org persistent memory |
-| M14 | Observability | Cost, latency, cache metrics |
+| M14 | Observability | Cost, latency, ROI simulator, Prometheus metrics |
+| M15 | Document Pipeline | Multi-format upload, chunked PII masking, $0 hash cache |
+| M16 | Output Services | DLP-audited PDF, PPTX, XLSX report generation |
+| M17 | Streaming & GDPR | SSE live redaction, OpenAI tools, Art. 17 erasure |
+| M18 | Budget Governor | Multi-tenant USD caps with graceful L3→L1 downshift |
+| M19 | Prompt Registry | GitOps versioning, canary A/B splits, 1-click rollback |
+| M20 | Live Eval Engine | Continuous quality scoring & golden dataset harvesting |
 
 ---
 

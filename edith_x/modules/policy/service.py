@@ -6,7 +6,7 @@ import structlog
 
 from edith_x.core.config import Settings
 from edith_x.core.interfaces import AuthContext, IntentResult, PolicyDecision
-from edith_x.modules.policy.firewall import PIIFirewall
+from edith_x.modules.policy.firewall import PIIFirewall, PromptInjectionDetector
 from edith_x.modules.policy.vault import EphemeralVault
 
 log = structlog.get_logger(__name__)
@@ -42,6 +42,11 @@ class PolicyService:
         self._settings = settings
         self._firewall = PIIFirewall()
         self._vault = EphemeralVault()
+        self._injection_detector = PromptInjectionDetector()
+
+    def detect_injection(self, text: str) -> dict:
+        """Scan input for prompt injection, jailbreaks, or template smuggling."""
+        return self._injection_detector.inspect(text)
 
     def sanitize_payload(self, text: str) -> tuple[str, bool, list[str]]:
         """Redact PII/secrets from text."""
@@ -90,6 +95,14 @@ class PolicyService:
         # Block very high risk intents that need human approval
         if intent.risk > 0.8:
             decision.requires_human_approval = True
+
+        # Block prompt injection / jailbreak attempts before spending LLM compute
+        inj_report = self.detect_injection(check_text)
+        if inj_report["injection_detected"]:
+            decision.blocked = True
+            decision.block_reason = (
+                f"Prompt injection / policy bypass blocked ({', '.join(inj_report['signals'])})"
+            )
 
         # Block if cost exceeds limit
         if intent.estimated_cost_usd > self._settings.max_cost_per_request_usd:

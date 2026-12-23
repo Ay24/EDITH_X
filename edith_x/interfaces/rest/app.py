@@ -77,6 +77,7 @@ class EdithOptions(BaseModel):
     autonomy: str = "autonomous"
     memory: bool = True
     policy_context: str = ""
+    prompt_slug: str | None = None
 
 
 class ChatCompletionRequest(BaseModel):
@@ -94,6 +95,7 @@ class GoalRequest(BaseModel):
     goal: str
     autonomy: str = "autonomous"
     memory: bool = True
+    prompt_slug: str | None = None
 
 
 class DocumentRequest(BaseModel):
@@ -151,6 +153,10 @@ async def chat_completions(
                         break
 
     if target_tool:
+        tool_registry = container.execution().tool_registry
+        permitted, deny_reason = tool_registry.enforce_rbac(auth.role, target_tool)
+        if not permitted:
+            raise HTTPException(status_code=403, detail=deny_reason)
         doc_type = "pdf"
         if "pptx" in goal.lower():
             doc_type = "pptx"
@@ -196,9 +202,22 @@ async def chat_completions(
             },
         }
 
+    # Rate limit enforcement
+    rl = await container.gateway().rate_limit(auth)
+    if not rl.allowed:
+        retry_after = max(1, int(rl.reset_at - time.time()))
+        raise HTTPException(
+            status_code=429,
+            detail="Rate limit exceeded for tenant plan.",
+            headers={"Retry-After": str(retry_after)},
+        )
+
     intent_svc = container.intent()
     policy_svc = container.policy()
     planner = container.planner()
+    budget_svc = container.budget()
+    prompt_reg = container.prompt_registry()
+    live_eval = container.live_eval()
 
     # Pre-execution PII & Secret Redaction (BUG-002)
     sanitized_goal, _, _ = policy_svc.sanitize_payload(goal)
@@ -208,6 +227,28 @@ async def chat_completions(
 
     if policy.blocked:
         raise HTTPException(status_code=403, detail=policy.block_reason)
+
+    # FinOps Budget Governor: graceful L3->L1 downshift on soft cap, block on hard limit if configured
+    budget_eval = budget_svc.evaluate_budget(
+        org_id=auth.org_id,
+        user_id=auth.user_id,
+        estimated_cost_usd=intent.estimated_cost_usd,
+    )
+    if not budget_eval.allowed:
+        raise HTTPException(status_code=402, detail=budget_eval.reason)
+    if budget_eval.downshift_to_local:
+        policy.requires_local = True
+        policy.data_residency = "local"
+
+    # GitOps Prompt Registry resolution (production vs canary split)
+    prompt_slug = request.edith_options.prompt_slug if request.edith_options else None
+    prompt_version = None
+    prompt_stage = None
+    if prompt_slug:
+        resolved = prompt_reg.resolve(prompt_slug, routing_key=f"{auth.org_id}:{auth.user_id}:{goal[:32]}")
+        if resolved:
+            tpl, prompt_version, prompt_stage = resolved
+            history = [{"role": "system", "content": tpl}] + history
 
     if request.stream:
         return StreamingResponse(
@@ -227,11 +268,33 @@ async def chat_completions(
     # Output DLP Sanitization
     response_text, _, _ = policy_svc.sanitize_payload(raw_response)
 
+    cost_usd = float(state.get("cost_usd", 0.0) or 0.0)
+    budget_svc.record_spend(org_id=auth.org_id, user_id=auth.user_id, cost_usd=cost_usd)
+
+    layer_used = "L0_cache" if state.get("cache_hit") else state.get("model_selection", {}).get("layer", "L3_cloud")
+    model_used = state.get("model_selection", {}).get("model", "edith-x-auto")
+    chunk_texts = [c.get("content", "") for c in state.get("knowledge_chunks", []) if isinstance(c, dict)]
+    eval_rec = live_eval.evaluate_run(
+        run_id=state.get("run_id", ""),
+        org_id=auth.org_id,
+        model=model_used,
+        layer=layer_used,
+        query=sanitized_goal,
+        response=response_text,
+        chunks=chunk_texts,
+        latency_ms=int(state.get("latency_ms", 0) or 0),
+        cost_usd=cost_usd,
+        prompt_slug=prompt_slug,
+        prompt_version=prompt_version,
+    )
+    if prompt_slug and prompt_version is not None:
+        prompt_reg.record_eval(prompt_slug, prompt_version, eval_rec.overall_score)
+
     return {
         "id": f"chatcmpl-{uuid.uuid4().hex[:8]}",
         "object": "chat.completion",
         "created": int(time.time()),
-        "model": state.get("model_selection", {}).get("model", "edith-x-auto"),
+        "model": model_used,
         "choices": [{
             "index": 0,
             "message": {"role": "assistant", "content": response_text},
@@ -244,10 +307,16 @@ async def chat_completions(
         },
         "edith_metadata": {
             "cache_hit": state.get("cache_hit", False),
-            "cost_usd": state.get("cost_usd", 0.0),
+            "cost_usd": cost_usd,
             "cost_saved_usd": state.get("cost_saved_usd", 0.0),
-            "layer": "L0_cache" if state.get("cache_hit") else state.get("model_selection", {}).get("layer", "L3_cloud"),
+            "layer": layer_used,
             "run_id": state.get("run_id", ""),
+            "budget_status": budget_eval.status,
+            "budget_downshifted": budget_eval.downshift_to_local,
+            "eval_score": eval_rec.overall_score,
+            "prompt_slug": prompt_slug,
+            "prompt_version": prompt_version,
+            "prompt_stage": prompt_stage,
         },
     }
 
@@ -279,9 +348,21 @@ async def run_goal(
     auth: AuthContext = Depends(get_auth),
 ) -> dict:
     """Native EDITH-X endpoint for autonomous goal execution."""
+    rl = await container.gateway().rate_limit(auth)
+    if not rl.allowed:
+        retry_after = max(1, int(rl.reset_at - time.time()))
+        raise HTTPException(
+            status_code=429,
+            detail="Rate limit exceeded for tenant plan.",
+            headers={"Retry-After": str(retry_after)},
+        )
+
     intent_svc = container.intent()
     policy_svc = container.policy()
     planner = container.planner()
+    budget_svc = container.budget()
+    prompt_reg = container.prompt_registry()
+    live_eval = container.live_eval()
 
     # Pre-execution PII & Secret Redaction (BUG-002)
     sanitized_goal, _, _ = policy_svc.sanitize_payload(request.goal)
@@ -292,23 +373,68 @@ async def run_goal(
     if policy.blocked:
         raise HTTPException(status_code=403, detail=policy.block_reason)
 
-    state = await planner.run(sanitized_goal, auth, intent, policy)
+    budget_eval = budget_svc.evaluate_budget(
+        org_id=auth.org_id,
+        user_id=auth.user_id,
+        estimated_cost_usd=intent.estimated_cost_usd,
+    )
+    if not budget_eval.allowed:
+        raise HTTPException(status_code=402, detail=budget_eval.reason)
+    if budget_eval.downshift_to_local:
+        policy.requires_local = True
+        policy.data_residency = "local"
+
+    history = []
+    prompt_version = None
+    if request.prompt_slug:
+        resolved = prompt_reg.resolve(request.prompt_slug, routing_key=f"{auth.org_id}:{auth.user_id}")
+        if resolved:
+            tpl, prompt_version, _ = resolved
+            history = [{"role": "system", "content": tpl}]
+
+    state = await planner.run(sanitized_goal, auth, intent, policy, history)
     raw_response = state.get("final_response", "")
     # Output DLP Sanitization
     sanitized_response, _, _ = policy_svc.sanitize_payload(raw_response)
+
+    cost_usd = float(state.get("cost_usd", 0.0) or 0.0)
+    budget_svc.record_spend(org_id=auth.org_id, user_id=auth.user_id, cost_usd=cost_usd)
+
+    layer_used = "L0_cache" if state.get("cache_hit") else state.get("model_selection", {}).get("layer", "")
+    model_used = state.get("model_selection", {}).get("model", "")
+    chunk_texts = [c.get("content", "") for c in state.get("knowledge_chunks", []) if isinstance(c, dict)]
+    eval_rec = live_eval.evaluate_run(
+        run_id=state.get("run_id", ""),
+        org_id=auth.org_id,
+        model=model_used,
+        layer=layer_used,
+        query=sanitized_goal,
+        response=sanitized_response,
+        chunks=chunk_texts,
+        latency_ms=int(state.get("latency_ms", 0) or 0),
+        cost_usd=cost_usd,
+        prompt_slug=request.prompt_slug,
+        prompt_version=prompt_version,
+    )
+    if request.prompt_slug and prompt_version is not None:
+        prompt_reg.record_eval(request.prompt_slug, prompt_version, eval_rec.overall_score)
+
     return {
         "run_id": state.get("run_id"),
         "response": sanitized_response,
         "cache_hit": state.get("cache_hit", False),
-        "cost_usd": state.get("cost_usd", 0.0),
+        "cost_usd": cost_usd,
         "cost_saved_usd": state.get("cost_saved_usd", 0.0),
         "tokens_input": state.get("tokens_input", 0),
         "tokens_output": state.get("tokens_output", 0),
         "latency_ms": state.get("latency_ms", 0),
-        "model": state.get("model_selection", {}).get("model", ""),
-        "layer": "L0_cache" if state.get("cache_hit") else state.get("model_selection", {}).get("layer", ""),
+        "model": model_used,
+        "layer": layer_used,
         "intent": intent.type,
         "iterations": state.get("iteration_count", 1),
+        "budget_status": budget_eval.status,
+        "budget_downshifted": budget_eval.downshift_to_local,
+        "eval_score": eval_rec.overall_score,
     }
 
 
@@ -334,9 +460,11 @@ async def index_document(
 ) -> dict:
     from edith_x.core.interfaces import Document
     knowledge = container.knowledge()
-    doc = Document(content=request.content, source=request.source, metadata=request.metadata)
+    meta = dict(request.metadata or {})
+    meta["org_id"] = auth.org_id
+    doc = Document(content=request.content, source=request.source, metadata=meta)
     doc_id = await knowledge.index(doc, request.source)
-    return {"id": doc_id, "source": request.source, "status": "indexed"}
+    return {"id": doc_id, "source": request.source, "org_id": auth.org_id, "status": "indexed"}
 
 
 @app.get("/edith/v1/memory")
@@ -365,16 +493,21 @@ async def scan_policy(
     request: ScanRequest,
     auth: AuthContext = Depends(get_auth),
 ) -> dict:
-    """Scan and sanitize text against enterprise PII and Shannon entropy firewall."""
-    from edith_x.modules.policy.firewall import EnterprisePIIFirewall
+    """Scan payload for enterprise PII, high-entropy secrets, AND prompt injection/jailbreaks."""
+    from edith_x.modules.policy.firewall import EnterprisePIIFirewall, PromptInjectionDetector
     firewall = EnterprisePIIFirewall()
+    inj_detector = PromptInjectionDetector()
     redacted, matches = firewall.sanitize(request.text)
+    inj = inj_detector.inspect(request.text)
     return {
         "original": request.text,
         "redacted": redacted,
         "has_pii_or_secrets": len(matches) > 0,
         "match_count": len(matches),
         "matches": [m if isinstance(m, dict) else m.to_dict() for m in matches],
+        "injection_detected": inj["injection_detected"],
+        "injection_risk_score": inj["risk_score"],
+        "injection_signals": inj["signals"],
     }
 
 
@@ -384,10 +517,10 @@ async def query_knowledge(
     top_k: int = 5,
     auth: AuthContext = Depends(get_auth),
 ) -> dict:
-    """Direct query against Qdrant hybrid vector & lexical collection."""
+    """Tenant-isolated query against Qdrant hybrid vector & lexical collection."""
     knowledge = container.knowledge()
-    chunks = await knowledge.retrieve(q, top_k=top_k)
-    return {"query": q, "chunks": [c.model_dump() for c in chunks]}
+    chunks = await knowledge.retrieve(q, top_k=top_k, org_id=auth.org_id)
+    return {"query": q, "org_id": auth.org_id, "chunks": [c.model_dump() for c in chunks]}
 
 
 # ── M15 Document Pipeline & GDPR Endpoints ────────────────────────────────────
@@ -504,3 +637,197 @@ async def gdpr_privacy_erasure(
         "tombstone_hash": tombstone_event["entry_hash"],
         "timestamp": tombstone_event["timestamp"],
     }
+
+
+# ── M18 FinOps Budget Governor Endpoints ──────────────────────────────────────
+
+class BudgetPolicyRequest(BaseModel):
+    user_id: str | None = None
+    daily_limit_usd: float = 50.0
+    monthly_limit_usd: float = 1000.0
+    soft_warning_pct: float = 0.80
+    action_on_limit: str = "downshift"
+
+
+@app.post("/edith/v1/budgets")
+async def configure_budget(
+    request: BudgetPolicyRequest,
+    auth: AuthContext = Depends(get_auth),
+) -> dict:
+    """Configure tenant/user FinOps spend caps with graceful L3->L1 downshift."""
+    if auth.role not in ("admin", "member"):
+        raise HTTPException(status_code=403, detail="Only admin or member roles can configure budgets.")
+    budget_svc = container.budget()
+    action = "block" if request.action_on_limit == "block" else "downshift"
+    policy = budget_svc.set_policy(
+        org_id=auth.org_id,
+        user_id=request.user_id,
+        daily_limit_usd=request.daily_limit_usd,
+        monthly_limit_usd=request.monthly_limit_usd,
+        soft_warning_pct=request.soft_warning_pct,
+        action_on_limit=action,
+    )
+    return {
+        "status": "configured",
+        "scope_key": policy.scope_key,
+        "daily_limit_usd": policy.daily_limit_usd,
+        "monthly_limit_usd": policy.monthly_limit_usd,
+        "soft_warning_pct": policy.soft_warning_pct,
+        "action_on_limit": policy.action_on_limit,
+    }
+
+
+@app.get("/edith/v1/budgets")
+async def get_budget_status(
+    user_id: str | None = None,
+    auth: AuthContext = Depends(get_auth),
+) -> dict:
+    """Return real-time budget spend, utilization %, and auto-downshift status."""
+    return container.budget().get_summary(org_id=auth.org_id, user_id=user_id or auth.user_id)
+
+
+# ── M19 GitOps Prompt Registry Endpoints ──────────────────────────────────────
+
+class PromptRegisterRequest(BaseModel):
+    slug: str
+    template: str
+    description: str = ""
+    promote_to_production: bool = True
+    canary_weight: float = 0.0
+    auto_rollback_threshold: float = 0.65
+
+
+class PromptRollbackRequest(BaseModel):
+    target_version: int | None = None
+    reason: str = "Manual operator rollback"
+
+
+@app.post("/edith/v1/prompts")
+async def register_prompt(
+    request: PromptRegisterRequest,
+    auth: AuthContext = Depends(get_auth),
+) -> dict:
+    """Register a versioned system prompt with optional canary A/B split."""
+    res = container.prompt_registry().register(
+        slug=request.slug,
+        template=request.template,
+        description=request.description,
+        author=auth.email,
+        promote_to_production=request.promote_to_production,
+        canary_weight=request.canary_weight,
+        auto_rollback_threshold=request.auto_rollback_threshold,
+    )
+    container.identity().audit_ledger.record_event(
+        action="prompt_registered",
+        user_id=auth.user_id,
+        org_id=auth.org_id,
+        details=res,
+    )
+    return res
+
+
+@app.get("/edith/v1/prompts")
+async def list_prompts(auth: AuthContext = Depends(get_auth)) -> dict:
+    """List all versioned prompt deployments, canary splits, and rolling eval scores."""
+    return {"prompts": container.prompt_registry().list_prompts()}
+
+
+@app.post("/edith/v1/prompts/{slug}/rollback")
+async def rollback_prompt(
+    slug: str,
+    request: PromptRollbackRequest,
+    auth: AuthContext = Depends(get_auth),
+) -> dict:
+    """1-click zero-downtime rollback of a prompt deployment with cryptographic audit trail."""
+    try:
+        res = container.prompt_registry().rollback(
+            slug=slug,
+            target_version=request.target_version,
+            reason=request.reason,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    container.identity().audit_ledger.record_event(
+        action="prompt_rollback",
+        user_id=auth.user_id,
+        org_id=auth.org_id,
+        details=res,
+    )
+    return res
+
+
+# ── M20 Continuous Live Evals & Golden Dataset Endpoints ──────────────────────
+
+@app.get("/edith/v1/evals")
+async def get_live_evals(auth: AuthContext = Depends(get_auth)) -> dict:
+    """Return continuous inline evaluation leaderboard across models and layers."""
+    return container.live_eval().get_leaderboard(org_id=auth.org_id)
+
+
+@app.get("/edith/v1/evals/golden-dataset")
+async def get_golden_dataset(
+    limit: int = 50,
+    auth: AuthContext = Depends(get_auth),
+) -> dict:
+    """Return auto-harvested low-scoring production edge cases for regression testing."""
+    cases = container.live_eval().get_golden_dataset(limit=limit, org_id=auth.org_id)
+    return {"count": len(cases), "cases": cases}
+
+
+# ── Startup Founder ROI & Interactive Cost Simulator ──────────────────────────
+
+class WorkloadSimulateRequest(BaseModel):
+    monthly_requests: int = 1_000_000
+    avg_input_tokens: int = 800
+    avg_output_tokens: int = 300
+    cache_hit_pct: float = 28.0
+    local_offload_pct: float = 45.0
+    compressed_cloud_pct: float = 17.0
+    monthly_infra_hosting_usd: float = 180.0
+
+
+@app.get("/edith/v1/analytics/roi")
+async def get_live_roi(auth: AuthContext = Depends(get_auth)) -> dict:
+    """Compare live EDITH-X TCO vs direct cloud & provider prompt-cached baselines."""
+    from edith_x.modules.observability.roi import ROICalculator
+    obs = container.observability()
+    events = [e for e in obs.get_recent_events(5000) if e.org_id == auth.org_id]
+    return ROICalculator.compute_live_roi(events)
+
+
+@app.post("/edith/v1/analytics/simulate")
+async def simulate_roi(
+    request: WorkloadSimulateRequest,
+    auth: AuthContext = Depends(get_auth),
+) -> dict:
+    """Interactive What-If TCO & savings simulator for enterprise scale projections."""
+    from edith_x.modules.observability.roi import ROICalculator
+    return ROICalculator.simulate_workload(
+        monthly_requests=request.monthly_requests,
+        avg_input_tokens=request.avg_input_tokens,
+        avg_output_tokens=request.avg_output_tokens,
+        cache_hit_pct=request.cache_hit_pct,
+        local_offload_pct=request.local_offload_pct,
+        compressed_cloud_pct=request.compressed_cloud_pct,
+        monthly_infra_hosting_usd=request.monthly_infra_hosting_usd,
+    )
+
+
+# ── RBAC Tool & MCP Governance Endpoint ───────────────────────────────────────
+
+@app.get("/edith/v1/tools")
+async def list_governed_tools(auth: AuthContext = Depends(get_auth)) -> dict:
+    """List registered FastMCP/native tools with caller RBAC authorization status."""
+    reg = container.execution().tool_registry
+    tools = []
+    for name in reg.list_tools():
+        meta = reg.get_tool(name)
+        allowed, reason = reg.enforce_rbac(auth.role, name)
+        tools.append({
+            "name": name,
+            "description": meta.description if meta else "",
+            "allowed_for_role": allowed,
+            "rbac_note": reason or "Permitted",
+        })
+    return {"role": auth.role, "tools": tools}

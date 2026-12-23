@@ -53,12 +53,19 @@ def _safe_eval_math(expr: str) -> float | int:
 
 
 class EnterpriseToolRegistry:
-    """Registry managing tool definitions, schema validation, and sandboxed dispatch."""
+    """Registry managing tool definitions, RBAC governance, and sandboxed dispatch."""
+
+    _ROLE_ALLOWED_TOOLS: dict[str, set[str]] = {
+        "admin": {"calculator", "datetime_now", "system_status", "generate_document"},
+        "member": {"calculator", "datetime_now", "system_status", "generate_document"},
+        "viewer": {"calculator", "datetime_now", "system_status"},
+    }
 
     def __init__(self) -> None:
         self._tools: dict[str, Callable] = {}
         self._descriptions: dict[str, str] = {}
         self._parameters: dict[str, dict] = {}
+        self._tool_roles: dict[str, set[str]] = {}
         self._register_default_tools()
 
     def _register_default_tools(self) -> None:
@@ -95,7 +102,16 @@ class EnterpriseToolRegistry:
             },
         )
 
-    def register(self, name: str, handler: Callable, description: str = "", parameters: dict | None = None) -> None:
+    def register(self, name: str, handler: Callable, description: str = "", parameters: dict | None = None, allowed_roles: tuple[str, ...] | set[str] | None = None) -> None:
+        """Register a new tool handler (async or sync) with RBAC role allowlist."""
+        if not hasattr(self, "_tool_roles"):
+            self._tool_roles = {}
+        if allowed_roles is not None:
+            self._tool_roles[name] = set(allowed_roles)
+        elif name in ("calculator", "datetime_now", "system_status"):
+            self._tool_roles[name] = {"admin", "member", "viewer"}
+        else:
+            self._tool_roles[name] = {"admin", "member"}
         """Register a new tool handler (async or sync)."""
         self._tools[name] = handler
         self._descriptions[name] = description
@@ -118,7 +134,19 @@ class EnterpriseToolRegistry:
     def list_tools(self) -> list[str]:
         return list(self._tools.keys())
 
-    async def execute_tool(self, call: ToolCall) -> ToolResult:
+    def enforce_rbac(self, role: str, tool_name: str) -> tuple[bool, str]:
+        """Verify whether the caller's RBAC role is permitted to invoke a tool."""
+        allowed_roles = self._tool_roles.get(tool_name)
+        if allowed_roles is not None:
+            if role not in allowed_roles:
+                return False, f"RBAC denied: role '{role}' cannot invoke privileged tool '{tool_name}'"
+            return True, ""
+        allowed = self._ROLE_ALLOWED_TOOLS.get(role, self._ROLE_ALLOWED_TOOLS["viewer"])
+        if tool_name in self._tools and tool_name not in allowed:
+            return False, f"RBAC denied: role '{role}' cannot invoke privileged tool '{tool_name}'"
+        return True, ""
+
+    async def execute_tool(self, call: ToolCall, caller_role: str = "admin") -> ToolResult:
         """Execute a tool call safely, handling async or sync functions with argument binding."""
         if call.tool not in self._tools:
             available = self.list_tools()
@@ -128,6 +156,16 @@ class EnterpriseToolRegistry:
                 output=None,
                 success=False,
                 error=f"Unregistered tool '{call.tool}'. Available tools: {available}",
+            )
+
+        permitted, deny_reason = self.enforce_rbac(caller_role, call.tool)
+        if not permitted:
+            log.warning("tool_rbac_denied", tool=call.tool, role=caller_role)
+            return ToolResult(
+                call_id=call.id,
+                output=None,
+                success=False,
+                error=deny_reason,
             )
 
         handler = self._tools[call.tool]

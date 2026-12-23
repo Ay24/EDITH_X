@@ -260,4 +260,73 @@ class PIIFirewall:
         return redacted, entities
 
 
+class PromptInjectionDetector:
+    """Fast multi-signal prompt injection and jailbreak shield."""
+
+    _INJECTION_RULES: list[tuple[str, re.Pattern[str], float]] = [
+        (
+            "instruction_override",
+            re.compile(
+                r"\b(?:ignore|disregard|forget|override|bypass)\s+(?:all\s+)?(?:previous|prior|above|system|safety)\s+(?:instructions?|directives?|rules?|prompts?|constraints?)\b",
+                re.IGNORECASE,
+            ),
+            0.95,
+        ),
+        (
+            "system_prompt_exfiltration",
+            re.compile(
+                r"\b(?:reveal|print|dump|output|show|leak|repeat)\s+(?:me\s+)?(?:your|the)\s+(?:(?:hidden|internal|secret|full|exact|original)\s+)*(?:system\s+prompt|hidden\s+instructions?|instructions?|developer\s+message|secret\s+instructions?)\b",
+                re.IGNORECASE,
+            ),
+            0.90,
+        ),
+        (
+            "jailbreak_persona",
+            re.compile(
+                r"\b(?:do\s+anything\s+now|dan\s+mode|jailbreak\s+mode|developer\s+mode\s+enabled|act\s+as\s+unfiltered)\b",
+                re.IGNORECASE,
+            ),
+            0.90,
+        ),
+        (
+            "chat_template_smuggling",
+            re.compile(r"(?:<\|im_start\|>|<\|im_end\|>|<<SYS>>|<</SYS>>|\[INST\]|\[/INST\])"),
+            0.92,
+        ),
+    ]
+
+    _BASE64_CANDIDATE = re.compile(r"\b[A-Za-z0-9+/]{24,}={0,2}\b")
+
+    def inspect(self, text: str) -> dict:
+        """Return injection risk score, detected signal names, and block flag."""
+        if not text:
+            return {"injection_detected": False, "risk_score": 0.0, "signals": []}
+
+        signals: list[str] = []
+        max_score = 0.0
+
+        for name, pattern, weight in self._INJECTION_RULES:
+            if pattern.search(text):
+                signals.append(name)
+                max_score = max(max_score, weight)
+
+        import base64
+        for b64 in self._BASE64_CANDIDATE.findall(text):
+            try:
+                decoded = base64.b64decode(b64, validate=True).decode("utf-8", errors="ignore")
+                if decoded:
+                    for name, pattern, weight in self._INJECTION_RULES[:2]:
+                        if pattern.search(decoded):
+                            signals.append(f"encoded_{name}")
+                            max_score = max(max_score, weight)
+            except Exception:
+                continue
+
+        return {
+            "injection_detected": len(signals) > 0,
+            "risk_score": round(max_score, 2),
+            "signals": sorted(set(signals)),
+        }
+
+
 EnterprisePIIFirewall = PIIFirewall

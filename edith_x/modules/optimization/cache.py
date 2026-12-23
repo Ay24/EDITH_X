@@ -275,6 +275,7 @@ class SemanticCache:
             return CacheResult(hit=False, response="", saved_cost_usd=0.0, similarity=0.0)
 
         best_score = 0.0
+        best_miss_score = 0.0
         best_entry: CacheEntry | None = None
 
         for c_hash in candidate_hashes:
@@ -289,12 +290,17 @@ class SemanticCache:
                 continue
             if entry.expires_at is not None and entry.expires_at <= now:
                 continue
+            sim = _cosine_similarity(q_vector, entry.vector)
+            if sim < self.similarity_threshold:
+                if sim > best_miss_score:
+                    best_miss_score = sim
+                continue
+            if sim <= best_score:
+                continue
             if _has_divergent_intent(query, entry.query):
                 continue
-            sim = _cosine_similarity(q_vector, entry.vector)
-            if sim > best_score:
-                best_score = sim
-                best_entry = entry
+            best_score = sim
+            best_entry = entry
 
         if best_entry and best_score >= self.similarity_threshold:
             best_entry.hits += 1
@@ -305,7 +311,7 @@ class SemanticCache:
                 similarity=best_score,
             )
 
-        return CacheResult(hit=False, response="", saved_cost_usd=0.0, similarity=best_score)
+        return CacheResult(hit=False, response="", saved_cost_usd=0.0, similarity=max(best_score, best_miss_score))
 
     def _remove_entry(self, q_hash: str) -> None:
         entry = self._exact_cache.pop(q_hash, None)

@@ -6,23 +6,26 @@ from dependency_injector import containers, providers
 from edith_x.core.config import Settings, get_settings
 from edith_x.modules.context.service import ContextBuilderService
 from edith_x.modules.execution.service import ExecutionService
+from edith_x.modules.gateway.budget import BudgetGovernor
 from edith_x.modules.gateway.service import GatewayService
 from edith_x.modules.identity.service import IdentityService
 from edith_x.modules.intent.service import IntentService
 from edith_x.modules.knowledge.service import KnowledgeService
 from edith_x.modules.memory.service import MemoryService
 from edith_x.modules.observability.service import ObservabilityService
+from edith_x.modules.optimization.prompt_registry import PromptRegistry
 from edith_x.modules.optimization.service import OptimizationService
 from edith_x.modules.planner.service import PlannerService
 from edith_x.modules.policy.service import PolicyService
 from edith_x.modules.reflection.service import ReflectionService
 from edith_x.modules.router.service import RouterService
+from edith_x.modules.verification.live_eval import LiveEvalEngine
 from edith_x.modules.verification.service import VerificationService
 
 
 class Container(containers.DeclarativeContainer):
     """EDITH-X Dependency Injection Container.
-    
+
     All modules are wired here. No module imports another directly.
     """
     config: providers.Singleton[Settings] = providers.Singleton(get_settings)
@@ -39,6 +42,10 @@ class Container(containers.DeclarativeContainer):
     gateway: providers.Singleton[GatewayService] = providers.Singleton(
         GatewayService, settings=config, identity=identity
     )
+
+    budget: providers.Singleton[BudgetGovernor] = providers.Singleton(BudgetGovernor)
+    prompt_registry: providers.Singleton[PromptRegistry] = providers.Singleton(PromptRegistry)
+    live_eval: providers.Singleton[LiveEvalEngine] = providers.Singleton(LiveEvalEngine)
 
     intent: providers.Singleton[IntentService] = providers.Singleton(
         IntentService, settings=config
