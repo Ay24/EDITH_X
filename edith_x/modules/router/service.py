@@ -75,7 +75,7 @@ class RouterService:
                 reasoning=f"Calibrated Pareto router: P(cheap)={cheap_prob:.2f} >= 0.50",
                 estimated_cost_usd=cost_est,
                 estimated_latency_ms=_MODEL_LATENCY.get(model, 250),
-                layer="L1_local",
+                layer="L1_local" if provider == "local_llm" else "L2_compressed",
             )
         elif pareto_tier == "L2_compressed":
             model = self._settings.nvidia_model or "nvidia_nim/meta/llama-3.1-70b-instruct"

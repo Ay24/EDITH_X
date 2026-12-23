@@ -68,6 +68,23 @@ Request → Gateway → Identity → Intent → Policy → Planner
 
 ## Quick Start
 
+### Combined gateway and Apprentice
+
+The combined wheel contains both apps. In a development environment, set `APPRENTICE_ALLOW_DEMO=true` explicitly to enable the Apprentice demo without a key. For a restricted deployment, set `EDITH_ENV=production`, configure separate `EDITH_ADMIN_API_KEY` and `APPRENTICE_API_KEY` secrets, and keep demo mode disabled.
+
+```powershell
+uv pip install -e ".[dev]"
+python -m uvicorn edith_x.interfaces.rest.combined:app --env-file .env --host 127.0.0.1 --port 8000 --workers 1
+```
+
+Open the [gateway dashboard](http://127.0.0.1:8000/dashboard) or [Apprentice](http://127.0.0.1:8000/apprentice/). The Apprentice dashboard accepts the operator key and holds it in memory for the current page. The same two routes are available through the combined Docker image.
+
+`APPRENTICE_STATE_DIR` defaults to `storage/apprentice`. Mount it on persistent storage, grant access only to the service account, and back it up. One process owns the directory. Apprentice restores its job map, published skills, pending questions, scores, and autonomy state after restart. The demo reset starts a new session while preserving previous session files.
+
+The built-in helpdesk dataset is a synthetic fixture, and the included grader is an in-process evaluation boundary. For customer data or independent certification, deploy authenticated single-organization instances with TLS, a managed operator identity, a private evaluation corpus and grader, and an agreed backup and recovery procedure. The gateway's multi-replica limits are documented in the [enterprise pilot brief](docs/enterprise-pilot.md).
+
+Run the combined automated tests with `python -m pytest -q`. To run the optional live baseline test, point `APPRENTICE_LLM_BASE_URL` at a running OpenAI-compatible local model and set `APPRENTICE_BASELINE_MODEL` to its model ID.
+
 ### Option 1: Docker (Recommended)
 
 ```bash

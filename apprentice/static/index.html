@@ -44,9 +44,16 @@
       <div class="pitch">"Don't program it and don't prompt it. Show it the work. Tomorrow it will show you what it learned, what it still can't do, and what it wants to ask you." — Watch &rarr; Imagine &rarr; Practise &rarr; Prove &rarr; Graduate</div>
     </div>
     <div style="display:flex; gap:8px;">
-      <button class="sec" onclick="resetDemo()">Reset Session</button>
+      <button id="reset-session" class="sec" onclick="resetDemo()" hidden>Reset session</button>
     </div>
   </div>
+
+  <form id="operator-form" class="card" hidden>
+    <label for="operator-key">Apprentice operator key</label>
+    <input id="operator-key" type="password" autocomplete="off" />
+    <button type="submit">Connect</button>
+  </form>
+  <p id="connection-status" role="status"></p>
 
   <div class="grid">
     <!-- 1. CEO WOW LOOP CONTROLS -->
@@ -115,10 +122,32 @@
   <script>
     let lastQuestionId = null;
     let lastLiveCase = null;
+    let operatorKey = '';
+    const operatorForm = document.getElementById('operator-form');
+    const status = document.getElementById('connection-status');
 
-    async function postJson(url, body = {}) {
-      const r = await fetch(url, { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body) });
+    function escapeHtml(value) {
+      const span = document.createElement('span');
+      span.textContent = String(value ?? '');
+      return span.innerHTML;
+    }
+
+    async function requestJson(url, options = {}) {
+      const headers = new Headers(options.headers);
+      if (operatorKey) headers.set('Authorization', 'Bearer ' + operatorKey);
+      const r = await fetch(url.replace(/^\//, ''), { ...options, headers, cache: 'no-store' });
+      if (!r.ok) {
+        const data = await r.json().catch(() => ({}));
+        operatorForm.hidden = r.status !== 401;
+        throw new Error(typeof data.detail === 'string' ? data.detail : `Request failed (${r.status}).`);
+      }
+      operatorForm.hidden = true;
+      status.textContent = '';
       return r.json();
+    }
+
+    function postJson(url, body = {}) {
+      return requestJson(url, { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body) });
     }
 
     function renderState(st) {
@@ -135,24 +164,24 @@
       }
       curveBox.innerHTML = rows.length ? rows.map(r => `
         <div class="bar-wrap">
-          <div style="display:flex; justify-content:space-between; font-size:12px;"><span>${r.label}</span><b>${r.acc}%</b></div>
-          <div class="bar-bg"><div class="bar-fill" style="width:${r.acc}%; background:${r.color};"></div></div>
-        </div>`).join('') : '<div class="mono" style="color:var(--muted)">Sit the Sealed Exam to plot scores next to the 31.67% plain baseline.</div>';
+          <div style="display:flex; justify-content:space-between; font-size:12px;"><span>${escapeHtml(r.label)}</span><b>${Number(r.acc)}%</b></div>
+          <div class="bar-bg"><div class="bar-fill" style="width:${Number(r.acc)}%; background:${r.color};"></div></div>
+        </div>`).join('') : '<div class="mono" style="color:var(--muted)">Sit the sealed exam to record a score.</div>';
 
       // Render Autonomy Ladder
       const lad = st.autonomy_ladder || {};
       document.getElementById('ladder-box').innerHTML = Object.entries(lad).map(([task, info]) => `
         <div class="kv">
-          <span><b>${task}</b> (exam: ${info.last_exam_accuracy_pct}%)</span>
-          <span class="pill ${info.level}">${info.level}</span>
+          <span><b>${escapeHtml(task)}</b> (exam: ${Number(info.last_exam_accuracy_pct)}%)</span>
+          <span class="pill ${['Observer', 'Intern', 'Associate', 'Owner'].includes(info.level) ? info.level : ''}">${escapeHtml(info.level)}</span>
         </div>`).join('');
 
       // Render Skill Tree
       const tree = st.skill_tree || [];
       document.getElementById('skill-tree-box').innerHTML = tree.length ? tree.map(s => `
         <div class="skill-node" style="margin-left:${s.parent_id ? '18px' : '0px'};">
-          <div><b>${s.name}</b> <span class="pill Intern">${s.task_type}</span> <span class="mono" style="color:var(--muted)">prio=${s.priority} (${s.source})</span></div>
-          <div class="mono" style="color:var(--emerald)">${s.action} -> ${s.queue} | wins=${s.wins} losses=${s.losses}</div>
+          <div><b>${escapeHtml(s.name)}</b> <span class="pill Intern">${escapeHtml(s.task_type)}</span> <span class="mono" style="color:var(--muted)">prio=${Number(s.priority)} (${escapeHtml(s.source)})</span></div>
+          <div class="mono" style="color:var(--emerald)">${escapeHtml(s.action)} -> ${escapeHtml(s.queue)} | wins=${Number(s.wins)} losses=${Number(s.losses)}</div>
         </div>`).join('') : '<div class="mono" style="color:var(--muted)">No skills published yet.</div>';
 
       // Memories + Student stats
@@ -163,14 +192,17 @@
 
       // Team events
       document.getElementById('team-box').innerHTML = (st.team_events || []).slice().reverse().map(e =>
-        `<div style="padding:3px 0; border-bottom:1px solid #18181b;">[${e.night === 0 ? 'Day' : 'N'+e.night}] <b style="color:#7dd3fc">${e.agent}</b>: ${e.action} — ${e.detail}</div>`
+        `<div style="padding:3px 0; border-bottom:1px solid #18181b;">[${e.night === 0 ? 'Day' : 'N'+Number(e.night)}] <b style="color:#7dd3fc">${escapeHtml(e.agent)}</b>: ${escapeHtml(e.action)} — ${escapeHtml(e.detail)}</div>`
       ).join('');
+      document.getElementById('reset-session').hidden = !st.demo_reset_enabled;
     }
 
-    async function refresh() { renderState(await fetch('/api/state').then(r => r.json())); }
+    async function refresh() { renderState(await requestJson('/api/state')); }
 
     async function resetDemo() {
       const d = await postJson('/api/reset');
+      lastQuestionId = null;
+      lastLiveCase = null;
       document.getElementById('question-box').style.display = 'none';
       document.getElementById('step-log').textContent = 'Session reset cleanly.';
       renderState(d.state);
@@ -257,6 +289,17 @@
         `BEFORE: ${d.before_decision.action} (${d.before_decision.queue})  -->  AFTER: ${d.after_decision.action} (${d.after_decision.queue}) | Changed=${d.decision_changed}`;
     }
 
+    operatorForm.addEventListener('submit', event => {
+      event.preventDefault();
+      const input = document.getElementById('operator-key');
+      operatorKey = input.value.trim();
+      input.value = '';
+      refresh();
+    });
+    window.addEventListener('unhandledrejection', event => {
+      status.textContent = event.reason?.message || 'Request failed.';
+      event.preventDefault();
+    });
     refresh();
   </script>
 </body>

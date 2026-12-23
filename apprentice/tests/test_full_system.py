@@ -5,6 +5,7 @@ import ast
 import json
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from apprentice.engines.autonomy import AutonomyLadder
@@ -176,8 +177,18 @@ def test_full_learning_curve_beats_baseline_and_exports_lora(tmp_path):
     assert ok is True
 
 
-def test_fastapi_live_wow_demo_http_endpoints():
-    client = TestClient(app)
+@pytest.fixture
+def demo_client(monkeypatch, tmp_path):
+    monkeypatch.setenv("EDITH_ENV", "development")
+    monkeypatch.setenv("APPRENTICE_ALLOW_DEMO", "true")
+    monkeypatch.setenv("APPRENTICE_STATE_DIR", str(tmp_path))
+    monkeypatch.delenv("APPRENTICE_API_KEY", raising=False)
+    with TestClient(app) as client:
+        yield client
+
+
+def test_fastapi_live_wow_demo_http_endpoints(demo_client):
+    client = demo_client
     assert client.post("/api/reset").status_code == 200
     assert client.get("/").status_code == 200
 

@@ -11,6 +11,7 @@ from pathlib import Path
 import time
 from typing import Any, Literal
 import uuid
+from apprentice.engines.persistence import replace_text
 
 
 MemoryKind = Literal["episodic", "semantic", "procedural"]
@@ -52,9 +53,8 @@ class ThreeMemoryStore:
         if not self._path:
             return
         self._path.parent.mkdir(parents=True, exist_ok=True)
-        with open(self._path, "w", encoding="utf-8") as f:
-            for e in self._entries.values():
-                f.write(json.dumps(asdict(e), ensure_ascii=True) + "\n")
+        lines = (json.dumps(asdict(entry), ensure_ascii=True) + "\n" for entry in self._entries.values())
+        replace_text(self._path, "".join(lines))
 
     def add(
         self,

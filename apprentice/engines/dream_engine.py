@@ -12,6 +12,7 @@ from pathlib import Path
 import random
 import time
 from typing import Any
+from apprentice.engines.persistence import replace_text
 
 
 @dataclass
@@ -27,7 +28,7 @@ class DreamEngine:
     def __init__(self, checkpoint_path: Path | str | None = None, seed: int = 101) -> None:
         self._checkpoint_path = Path(checkpoint_path) if checkpoint_path else None
         self._rng = random.Random(seed)
-        self.total_dreamed = 0
+        self.total_dreamed = int(self.load_checkpoint()["total_dreamed"])
 
     def generate_dream_batch(
         self,
@@ -123,7 +124,7 @@ class DreamEngine:
             "saved_at": time.time(),
             **(extra or {}),
         }
-        self._checkpoint_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        replace_text(self._checkpoint_path, json.dumps(payload, indent=2))
 
     def load_checkpoint(self) -> dict[str, Any]:
         if not self._checkpoint_path or not self._checkpoint_path.exists():

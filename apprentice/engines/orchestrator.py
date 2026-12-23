@@ -15,16 +15,17 @@ import time
 from typing import Any
 
 from apprentice.edith_bridge import create_audit_ledger
-from apprentice.engines.autonomy import AutonomyLadder
+from apprentice.engines.autonomy import AutonomyLadder, TaskAutonomyState
 from apprentice.engines.deliberation import DeliberationEngine
 from apprentice.engines.dream_engine import DreamEngine, NightBudget
 from apprentice.engines.grader import PracticeExaminer
 from apprentice.engines.memory import ThreeMemoryStore
-from apprentice.engines.question_engine import QuestionEngine
+from apprentice.engines.persistence import replace_text
+from apprentice.engines.question_engine import PendingQuestion, QuestionEngine
 from apprentice.engines.self_knowledge import SelfKnowledgeEngine
-from apprentice.engines.skill_forge import SkillForge
+from apprentice.engines.skill_forge import SkillForge, SkillNode
 from apprentice.engines.student_model import StudentModelEngine
-from apprentice.engines.watcher import WatcherEngine
+from apprentice.engines.watcher import JobMap, WatcherEngine
 from apprentice.engines.world_model import WorldModel
 from apprentice.exam.vault import AgentPrediction, ExamQuestion, SealedExamGrader
 
@@ -105,6 +106,47 @@ class ApprenticeOrchestrator:
         self.uncertain_or_failed_pool: list[dict[str, Any]] = []
         self.verified_trajectories: list[dict[str, Any]] = []
         self.live_decisions_log: list[dict[str, Any]] = []
+        self._runtime_checkpoint = self._state_dir / "learning_state.json"
+        if self._runtime_checkpoint.is_file():
+            self._restore_learning_state()
+
+    def save_learning_state(self) -> None:
+        job_map = self.watcher.current_job_map
+        payload = {
+            "version": 1,
+            "night": self.night_count,
+            "job_map": asdict(job_map) if job_map else None,
+            "skills": self.skill_forge.get_tree_view(),
+            "skill_regressions": self.skill_forge._regression_suite,
+            "questions": [asdict(item) for item in self.question_engine._questions.values()],
+            "autonomy": [asdict(item) for item in self.autonomy._states.values()],
+            "exam_curve": self.exam_curve[-250:],
+            "team_events": self.team_events,
+            "verified_trajectories": self.verified_trajectories[-200:],
+            "calibration_scale": self.self_knowledge._calibration_scale,
+            "student_counters": [self.student_model.routine_calls_handled, self.student_model.escalated_to_teacher],
+        }
+        replace_text(self._runtime_checkpoint, json.dumps(payload, ensure_ascii=False))
+
+    def _restore_learning_state(self) -> None:
+        payload = json.loads(self._runtime_checkpoint.read_text(encoding="utf-8"))
+        if payload["version"] != 1:
+            raise ValueError("Unsupported Apprentice learning state version")
+        self.night_count = payload["night"]
+        if payload["job_map"]:
+            self.watcher.current_job_map = JobMap(**payload["job_map"])
+        skills = (SkillNode(**item) for item in payload["skills"])
+        self.skill_forge._skills = {item.skill_id: item for item in skills}
+        self.skill_forge._regression_suite = payload["skill_regressions"]
+        questions = (PendingQuestion(**item) for item in payload["questions"])
+        self.question_engine._questions = {item.question_id: item for item in questions}
+        states = (TaskAutonomyState(**item) for item in payload["autonomy"])
+        self.autonomy._states = {item.task_type: item for item in states}
+        self.exam_curve = payload["exam_curve"]
+        self.team_events = payload["team_events"]
+        self.verified_trajectories = payload.get("verified_trajectories", [])
+        self.self_knowledge._calibration_scale = payload["calibration_scale"]
+        self.student_model.routine_calls_handled, self.student_model.escalated_to_teacher = payload["student_counters"]
 
     def _log_team(self, agent_role: str, action: str, detail: str, cost_usd: float = 0.0, stuck: bool = False) -> None:
         ev = {
@@ -318,7 +360,8 @@ class ApprenticeOrchestrator:
         next_question = self.question_engine.find_highest_impact_question(failed_for_coach) if failed_for_coach else None
 
         # Curator exports verified trajectories for local Student Model LoRA fine-tuning
-        lora_export = self.student_model.export_lora_dataset(self.verified_trajectories[-200:])
+        self.verified_trajectories = self.verified_trajectories[-200:]
+        lora_export = self.student_model.export_lora_dataset(self.verified_trajectories)
 
         # World Model reality calibration check against practice pool
         wm_cal = self.world_model.calibrate_against_real_practice(practice[:50])
