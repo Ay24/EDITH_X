@@ -84,6 +84,8 @@ From a terminal, use `edith-context --root . find "refund escalation" --scope ap
 
 For a repeatable measurement, install `tiktoken` in the same environment and run `python scripts/benchmark_daily_context.py` from this checkout. The benchmark calls MCP over stdio and checks that each excerpt contains the requested definition before counting tokens against full reads of the selected files.
 
+The [daily Codex comparison](docs/daily-codex-comparison.md) measures whole sessions, including follow-up reads, and describes when to invoke the tool automatically.
+
 ### Combined gateway and Apprentice
 
 The combined wheel contains both apps. In a development environment, set `APPRENTICE_ALLOW_DEMO=true` explicitly to enable the Apprentice demo without a key. For a restricted deployment, set `EDITH_ENV=production`, configure separate `EDITH_ADMIN_API_KEY` and `APPRENTICE_API_KEY` secrets, and keep demo mode disabled.
