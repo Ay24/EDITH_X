@@ -6,8 +6,10 @@ import argparse
 from collections import Counter
 from dataclasses import dataclass
 import json
+import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import sys
 
@@ -20,7 +22,12 @@ _EXCLUDED = {"artifacts", "storage", "node_modules", "vendor", "dist", "build", 
 _SENSITIVE = re.compile(r"(?:credential|passwd|password|secret|private[-_]?key|token[-_]?store)", re.I)
 _ASSIGNMENT = re.compile(r"(?:api[_-]?key|secret|password|passwd|token)\s*['\"]?\s*[:=]", re.I)
 _WORDS = re.compile(r"[a-z0-9_][a-z0-9_.-]*", re.I)
-_STOP = set("a an and are can could do for from how i in is it me of on or please that the this to use what where which with would you".split())
+_PYTHON_DEF = re.compile(r"^(\s*)(?:async\s+)?def\s+\w+\(")
+_PATH_SETTING = re.compile(r"\b(?:getenv|environ\.get)\(['\"][A-Z0-9_]*(?:DIR|PATH)['\"]")
+_STOP = set(
+    "a an and are can could do does for from happen happens how i in is it me of on or "
+    "find identify please that the this to use what when where which why with would you".split()
+)
 _MAX_BYTES = 65_536
 _MAX_FILES = 1000
 
@@ -30,13 +37,14 @@ class Match:
     path: Path
     text: str
     lines: list[str]
-    hits: list[tuple[int, int]]
+    hits: list[tuple[int, tuple[str, ...]]]
     score: int
 
 
 def _terms(query: str) -> tuple[str, ...]:
     terms = {}
-    for word in _WORDS.findall(query.casefold()):
+    for token in _WORDS.findall(query.casefold()):
+        word = token.rstrip(".-")
         if len(word) > 1 and word not in _STOP:
             terms[word] = None
             for part in re.split(r"[_.-]", word):
@@ -72,6 +80,39 @@ def _source_paths(root: Path, scope: Path) -> tuple[list[Path], bool]:
     return candidates, len(candidates) > _MAX_FILES
 
 
+def _verification_command(files: list[str], anchors: list[tuple[str, bool]]) -> str:
+    if not files or not anchors:
+        return ""
+    quote = shlex.quote
+    if os.name == "nt":
+        def quote(value: str) -> str:
+            return "'" + value.replace("'", "''") + "'"
+    expressions = []
+    for anchor, is_definition in anchors:
+        literal = re.sub(r"([\\.^$|?*+(){}\[\]])", r"\\\1", anchor)
+        if is_definition:
+            literal = r"(?m)^[ \t]*" + literal + r"[^\r\n]*(?:\r?\n[ \t]+[^\r\n]*){0,18}"
+        expressions.append(f"-e {quote(literal)}")
+    patterns = " ".join(expressions)
+    paths = " ".join(quote(path) for path in files)
+    return f"rg -n -C 3 -U -i -m 6 --max-columns 240 {patterns} -- {paths}"
+
+
+def _evidence_window(match: Match, index: int) -> range:
+    line = match.lines[index]
+    definition = _PYTHON_DEF.match(line) if match.path.suffix == ".py" else None
+    if definition:
+        indentation = len(definition.group(1))
+        end = index + 1
+        while end < min(index + 21, len(match.lines)):
+            following = match.lines[end]
+            if following.strip() and len(following) - len(following.lstrip()) <= indentation:
+                break
+            end += 1
+        return range(index, end)
+    return range(max(0, index - 2), min(index + 6, len(match.lines)))
+
+
 def build_context(root: Path, query: str, max_chars: int = 6000, scope: str = ".") -> dict:
     """Select literal query matches under an authorized folder with a hard context limit."""
     root = root.resolve(strict=True)
@@ -87,9 +128,13 @@ def build_context(root: Path, query: str, max_chars: int = 6000, scope: str = ".
     if not terms:
         raise ValueError("Include an identifier, error message, or topic in the query.")
     patterns = {term: re.compile(r"(?<![a-z0-9])" + re.escape(term) + r"(?![a-z0-9])", re.I) for term in terms}
+    looking_for_location = bool(
+        {"path", "location", "stored", "storage", "directory", "default", "persistence"}.intersection(terms)
+    )
     paths, scan_limited = _source_paths(root, requested)
     paths.sort(key=lambda path: -sum(bool(p.search(path.name)) for p in patterns.values()))
     matches = []
+    frequencies: Counter[str] = Counter()
     for path in paths[:_MAX_FILES]:
         try:
             with path.open("rb") as handle:
@@ -103,43 +148,68 @@ def build_context(root: Path, query: str, max_chars: int = 6000, scope: str = ".
         counts: Counter = Counter()
         hits = []
         for index, line in enumerate(lines):
-            found = [term for term, pattern in patterns.items() if pattern.search(line)]
+            found = tuple(term for term, pattern in patterns.items() if pattern.search(line))
             if found:
                 counts.update(found)
-                hits.append((len(found), index))
+                hits.append((index, found))
         if hits:
+            directories = path.relative_to(root).parts[:-1]
             score = 5 * len(counts) + sum(min(n, 3) for n in counts.values())
             score += 3 * sum(bool(p.search(path.name)) for p in patterns.values())
+            if any(part.casefold() in terms for part in directories):
+                score += 40
+            if "tests" in directories and not {"test", "tests"}.intersection(terms):
+                score -= 16
             matches.append(Match(path, text, lines, hits, score))
+            frequencies.update(counts)
 
     blocks = []
     files = []
+    anchors: dict[tuple[str, bool], None] = {}
     remaining = max_chars
     for match in sorted(matches, key=lambda match: (-match.score, str(match.path)))[:6]:
-        visible = sorted({
-            nearby
-            for _, index in sorted(match.hits, key=lambda item: (-item[0], item[1]))[:4]
-            for nearby in range(max(0, index - 1), min(index + 2, len(match.lines)))
-        })
+        ranked = sorted(match.hits, key=lambda hit: (
+            not (looking_for_location and _PATH_SETTING.search(match.lines[hit[0]])),
+            not (match.path.suffix == ".py" and len(hit[1]) >= 2 and _PYTHON_DEF.match(match.lines[hit[0]])),
+            -sum(1 / frequencies[term] for term in hit[1]), hit[0]
+        ))
+        visible: set[int] = set()
+        selected = []
+        window_count = 0
+        for index, _ in ranked:
+            if index in visible:
+                continue
+            source = match.lines[index]
+            if source.strip() and not _ASSIGNMENT.search(source):
+                is_definition = match.path.suffix == ".py" and bool(_PYTHON_DEF.match(source))
+                selected.append((source.strip()[:72], is_definition))
+            visible.update(_evidence_window(match, index))
+            window_count += 1
+            if window_count == 3:
+                break
         name = match.path.relative_to(root).as_posix()
         heading = f"\n{name}\n"
         block = heading
-        for index in visible:
+        file_budget = min(remaining, max(500, max_chars // 2)) if len(matches) > 1 else remaining
+        for index in sorted(visible):
             source = match.lines[index]
             source = "[possible credential assignment omitted]" if _ASSIGNMENT.search(source) else source
             line = f"{index + 1}: {source[:280]}\n"
-            if len(block) + len(line) > remaining:
+            if len(block) + len(line) > file_budget:
                 break
             block += line
         if block != heading:
             blocks.append(block)
             remaining -= len(block)
             files.append({"path": name, "full_file_chars": len(match.text)})
+            if len(files) <= 2:
+                anchors.update(dict.fromkeys(selected))
     context = "".join(blocks)
     return {
         "context": context, "files": files, "context_chars": len(context),
         "full_file_chars": sum(file["full_file_chars"] for file in files),
         "candidate_files": len(paths), "scan_limited": scan_limited,
+        "verification_command": _verification_command([file["path"] for file in files[:2]], list(anchors)),
     }
 
 
@@ -174,6 +244,9 @@ def serve(allowed_root: Path) -> None:
         )
         if result["scan_limited"]:
             summary += " Search was capped at 1,000 files. Narrow the scope to search further."
+        verification = result["verification_command"]
+        if verification:
+            summary += "\nIf source verification is needed, start with one bounded read from the workspace root:\n" + verification
         return (result["context"] or "No matching excerpts.") + "\n" + summary
 
     server.run(transport="stdio")
