@@ -57,3 +57,19 @@ def test_location_query_surfaces_configured_path_and_default(tmp_path: Path):
     result = build_context(tmp_path, "Where is learning state stored?", max_chars=500)
     assert 'WORKFLOW_STATE_DIR", "storage/workflow' in result["context"]
     assert "WORKFLOW_STATE_DIR" in result["verification_command"]
+
+
+def test_verified_excerpt_keeps_uppercase_python_function_body(tmp_path: Path):
+    path = tmp_path / "ROUTING.PY"
+    path.write_text("def reconcile_invoice():\n" + "    pass\n" * 8
+                    + "    return 'approved'\n", encoding="utf-8")
+    result = build_context(tmp_path, "reconcile_invoice", max_chars=500, verify=True)
+    assert result["verified"]
+    assert "10:     return 'approved'" in result["context"]
+
+
+def test_verified_context_never_returns_a_credential_in_rg_context(tmp_path: Path):
+    (tmp_path / "ledger.py").write_text(
+        "def ledger():\n    token = 'dummy-secret'\n    return 1\n", encoding="utf-8")
+    result = build_context(tmp_path, "ledger", max_chars=500, verify=True)
+    assert result["verified"] and "dummy-secret" not in result["context"]

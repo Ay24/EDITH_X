@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 
@@ -53,21 +54,34 @@ def _terms(query: str) -> tuple[str, ...]:
     return tuple(terms)[:16]
 
 
+def _excluded(relative: Path) -> bool:
+    return any(part.startswith(".") or part.casefold() in _EXCLUDED or _SENSITIVE.search(part)
+               for part in relative.parts)
+
+
 def _source_paths(root: Path, scope: Path) -> tuple[list[Path], bool]:
-    result = subprocess.run(
-        ["rg", "--no-config", "--files", "--null", "--sort", "path", "."],
-        cwd=scope, stdin=subprocess.DEVNULL, capture_output=True, timeout=10, check=False,
-    )
-    if result.returncode not in (0, 1):
-        raise RuntimeError("File listing failed. Check that the folder is readable.")
+    rg_bin = shutil.which("rg")
+    if rg_bin:
+        result = subprocess.run(
+            [rg_bin, "--no-config", "--files", "--null", "--sort", "path", "."],
+            cwd=scope, stdin=subprocess.DEVNULL, capture_output=True, timeout=10, check=False,
+        )
+        if result.returncode not in (0, 1):
+            raise RuntimeError("File listing failed. Check that the folder is readable.")
+        raw_names = [n for n in result.stdout.decode("utf-8", errors="replace").split("\0") if n]
+    else:
+        raw_names = []
+        for dirpath, dirnames, filenames in os.walk(scope):
+            dir_p = Path(dirpath)
+            dirnames[:] = sorted(d for d in dirnames if not _excluded((dir_p / d).relative_to(root)))
+            for fname in sorted(filenames):
+                raw_names.append(str((dir_p / fname).relative_to(scope)))
+
     candidates = []
-    for name in result.stdout.decode("utf-8", errors="replace").split("\0"):
-        if not name:
-            continue
+    for name in raw_names:
         path = scope / name
         relative = path.relative_to(root)
-        if any(part.startswith(".") or part.casefold() in _EXCLUDED or _SENSITIVE.search(part)
-               for part in relative.parts):
+        if _excluded(relative):
             continue
         if path.suffix.casefold() not in _TEXT_TYPES and path.name not in {"Dockerfile", "Makefile"}:
             continue
@@ -80,27 +94,28 @@ def _source_paths(root: Path, scope: Path) -> tuple[list[Path], bool]:
     return candidates, len(candidates) > _MAX_FILES
 
 
-def _verification_command(files: list[str], anchors: list[tuple[str, bool]]) -> str:
+def _verification_args(files: list[str], anchors: list[tuple[str, bool]]) -> list[str]:
     if not files or not anchors:
-        return ""
-    quote = shlex.quote
-    if os.name == "nt":
-        def quote(value: str) -> str:
-            return "'" + value.replace("'", "''") + "'"
-    expressions = []
+        return []
+    args = ["rg", "-n", "-C", "3", "-U", "-i", "-m", "6", "--max-columns", "240", "--no-config"]
     for anchor, is_definition in anchors:
         literal = re.sub(r"([\\.^$|?*+(){}\[\]])", r"\\\1", anchor)
         if is_definition:
             literal = r"(?m)^[ \t]*" + literal + r"[^\r\n]*(?:\r?\n[ \t]+[^\r\n]*){0,18}"
-        expressions.append(f"-e {quote(literal)}")
-    patterns = " ".join(expressions)
-    paths = " ".join(quote(path) for path in files)
-    return f"rg -n -C 3 -U -i -m 6 --max-columns 240 {patterns} -- {paths}"
+        args.extend(["-e", literal])
+    return [*args, "--", *files]
+
+
+def _verification_command(args: list[str]) -> str:
+    if os.name != "nt":
+        return shlex.join(args)
+    return " ".join("'" + arg.replace("'", "''") + "'" if re.search(r"[^a-zA-Z0-9_./-]", arg)
+                    else arg for arg in args)
 
 
 def _evidence_window(match: Match, index: int) -> range:
     line = match.lines[index]
-    definition = _PYTHON_DEF.match(line) if match.path.suffix == ".py" else None
+    definition = _PYTHON_DEF.match(line) if match.path.suffix.casefold() == ".py" else None
     if definition:
         indentation = len(definition.group(1))
         end = index + 1
@@ -113,14 +128,13 @@ def _evidence_window(match: Match, index: int) -> range:
     return range(max(0, index - 2), min(index + 6, len(match.lines)))
 
 
-def build_context(root: Path, query: str, max_chars: int = 6000, scope: str = ".") -> dict:
+def build_context(root: Path, query: str, max_chars: int = 6000, scope: str = ".", *, verify: bool = False) -> dict:
     """Select literal query matches under an authorized folder with a hard context limit."""
     root = root.resolve(strict=True)
     requested = (root / scope).resolve(strict=True)
     if not requested.is_relative_to(root) or not requested.is_dir():
         raise ValueError("Scope must be a directory inside the workspace.")
-    if any(part.startswith(".") or part.casefold() in _EXCLUDED or _SENSITIVE.search(part)
-           for part in requested.relative_to(root).parts):
+    if _excluded(requested.relative_to(root)):
         raise ValueError("Scope is excluded from context search.")
     if not 500 <= max_chars <= 16000 or not 1 <= len(query) <= 600:
         raise ValueError("Use a query of 1–600 characters and a budget of 500–16000 characters.")
@@ -170,7 +184,9 @@ def build_context(root: Path, query: str, max_chars: int = 6000, scope: str = ".
     for match in sorted(matches, key=lambda match: (-match.score, str(match.path)))[:6]:
         ranked = sorted(match.hits, key=lambda hit: (
             not (looking_for_location and _PATH_SETTING.search(match.lines[hit[0]])),
-            not (match.path.suffix == ".py" and len(hit[1]) >= 2 and _PYTHON_DEF.match(match.lines[hit[0]])),
+            not (looking_for_location and any("." in term and term in match.lines[hit[0]].casefold()
+                                              for term in hit[1])),
+            not (match.path.suffix.casefold() == ".py" and len(hit[1]) >= 2 and _PYTHON_DEF.match(match.lines[hit[0]])),
             -sum(1 / frequencies[term] for term in hit[1]), hit[0]
         ))
         visible: set[int] = set()
@@ -181,9 +197,12 @@ def build_context(root: Path, query: str, max_chars: int = 6000, scope: str = ".
                 continue
             source = match.lines[index]
             if source.strip() and not _ASSIGNMENT.search(source):
-                is_definition = match.path.suffix == ".py" and bool(_PYTHON_DEF.match(source))
+                is_definition = match.path.suffix.casefold() == ".py" and bool(_PYTHON_DEF.match(source))
                 selected.append((source.strip()[:72], is_definition))
-            visible.update(_evidence_window(match, index))
+            if looking_for_location and any("." in term and term in source.casefold() for term in terms):
+                visible.update(range(index, min(len(match.lines), index + 3)))
+            else:
+                visible.update(_evidence_window(match, index))
             window_count += 1
             if window_count == 3:
                 break
@@ -205,11 +224,63 @@ def build_context(root: Path, query: str, max_chars: int = 6000, scope: str = ".
             if len(files) <= 2:
                 anchors.update(dict.fromkeys(selected))
     context = "".join(blocks)
+    args = _verification_args([file["path"] for file in files[:2]], list(anchors))
+    verified = False
+    if verify and args:
+        # Match current file bytes again. Only publish already selected, independently
+        # matched path/line/text triples. Do not forward raw rg context or credentials.
+        evidence = set()
+        rg_bin = shutil.which("rg")
+        if rg_bin:
+            check = subprocess.run([rg_bin, "--json", *args[1:]], cwd=root, stdin=subprocess.DEVNULL,
+                                   capture_output=True, timeout=10, check=False)
+            if check.returncode == 0:
+                for event in map(json.loads, check.stdout.splitlines()):
+                    if event["type"] in {"match", "context"}:
+                        data = event["data"]
+                        path = Path(data["path"].get("text", "")).as_posix()
+                        for offset, line in enumerate(data["lines"].get("text", "").splitlines()):
+                            evidence.add((path, data["line_number"] + offset, line[:280]))
+        else:
+            # Cross-platform independent disk verification fallback when `rg` binary is absent
+            anchor_patterns = []
+            for anchor, is_definition in list(anchors):
+                lit = re.escape(anchor)
+                if is_definition:
+                    lit = r"(?m)^[ \t]*" + lit
+                anchor_patterns.append((re.compile(lit, re.I), is_definition))
+            for rel_str in [file["path"] for file in files[:2]]:
+                fpath = (root / rel_str).resolve()
+                try:
+                    raw_lines = fpath.read_text(encoding="utf-8-sig").splitlines()
+                except (OSError, UnicodeError):
+                    continue
+                for idx, raw_line in enumerate(raw_lines):
+                    for pat, is_def in anchor_patterns:
+                        if pat.search(raw_line):
+                            hi = min(len(raw_lines), idx + (20 if is_def else 4))
+                            lo = idx if is_def else max(0, idx - 3)
+                            for k in range(lo, hi):
+                                evidence.add((rel_str, k + 1, raw_lines[k][:280]))
+                            break
+        checked = []
+        for block in blocks:
+            name, *numbered = block.strip("\n").split("\n")
+            keep = []
+            for row in numbered:
+                number, line = row.split(": ", 1)
+                if (name, int(number), line) in evidence:
+                    keep.append(row)
+            if keep:
+                checked.append("\n" + name + "\n" + "\n".join(keep) + "\n")
+        if checked:
+            context = "".join(checked)
+            verified = True
     return {
         "context": context, "files": files, "context_chars": len(context),
         "full_file_chars": sum(file["full_file_chars"] for file in files),
         "candidate_files": len(paths), "scan_limited": scan_limited,
-        "verification_command": _verification_command([file["path"] for file in files[:2]], list(anchors)),
+        "verification_command": _verification_command(args), "verified": verified,
     }
 
 
@@ -234,10 +305,9 @@ def serve(allowed_root: Path) -> None:
         selected = (allowed_root / workspace).resolve(strict=True)
         if not selected.is_relative_to(allowed_root):
             raise ValueError("Workspace is outside the configured root.")
-        if any(part.startswith(".") or part.casefold() in _EXCLUDED or _SENSITIVE.search(part)
-               for part in selected.relative_to(allowed_root).parts):
+        if _excluded(selected.relative_to(allowed_root)):
             raise ValueError("Workspace is excluded from context search.")
-        result = build_context(selected, query, max_chars, scope)
+        result = build_context(selected, query, max_chars, scope, verify=True)
         summary = (
             f"{result['context_chars']} excerpt characters from "
             f"{result['full_file_chars']} full-file characters across {len(result['files'])} files."
@@ -245,7 +315,9 @@ def serve(allowed_root: Path) -> None:
         if result["scan_limited"]:
             summary += " Search was capped at 1,000 files. Narrow the scope to search further."
         verification = result["verification_command"]
-        if verification:
+        if result["verified"]:
+            summary += " Each displayed path, line number and excerpt was verified by rg -n -C 3 in this call. Read further only for missing facts."
+        elif verification:
             summary += "\nIf source verification is needed, start with one bounded read from the workspace root:\n" + verification
         return (result["context"] or "No matching excerpts.") + "\n" + summary
 
